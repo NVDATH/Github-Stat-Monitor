@@ -1,0 +1,151 @@
+# -*- coding: UTF-8 -*-
+# GitHub Stat Monitor: runs checks in the background and on demand.
+# No NVDA imports. The owner supplies callbacks and does the thread hopping for the UI.
+
+import logging
+import threading
+import time
+
+from . import client
+
+_log = logging.getLogger(__name__)
+
+STARTUP_DELAY = 20
+RATE_LIMIT_DEFAULT_WAIT = 900
+RATE_LIMIT_MIN_WAIT = 60
+
+
+class CycleResult:
+	def __init__(self, manual):
+		self.manual = manual
+		self.checked = 0
+		self.ok = 0
+		self.failed = 0
+		self.changed = []
+		self.errors = []
+		self.rateLimitedUntil = None
+		self.aborted = False
+		self.saveError = None
+
+
+class Monitor:
+	def __init__(self, store, getInterval, onCycleDone, onError=None, fetch=None, clock=None,
+			startupDelay=STARTUP_DELAY):
+		"""getInterval() returns seconds (0 = background checks off); onCycleDone(result) is called
+		from a worker thread after every cycle that was not aborted."""
+		self._store = store
+		self._getInterval = getInterval
+		self._onCycleDone = onCycleDone
+		self._onError = onError or (lambda exc: _log.exception("Check failed", exc_info=exc))
+		self._fetch = fetch or client.fetchReleases
+		self._clock = clock or time.time
+		self._startupDelay = startupDelay
+		self._cycleLock = threading.Lock()
+		self._stop = threading.Event()
+		self._wake = threading.Event()
+		self._thread = None
+		self._startedAt = 0.0
+		self._lastRun = store.lastCheck
+		self._blockedUntil = 0.0
+
+	def start(self):
+		self._startedAt = self._clock()
+		self._thread = threading.Thread(target=self._loop, name="GithubStatMonitor", daemon=True)
+		self._thread.start()
+
+	def stop(self):
+		self._stop.set()
+		self._wake.set()
+
+	def reschedule(self):
+		"""Call after the interval or the repository list changed."""
+		self._wake.set()
+
+	@property
+	def busy(self):
+		return self._cycleLock.locked()
+
+	def checkNow(self):
+		"""Start a check in a worker thread. Returns False if one is already running."""
+		if not self._cycleLock.acquire(False):
+			return False
+		threading.Thread(
+			target=self._cycle, args=(True, True), name="GithubStatMonitorManual", daemon=True,
+		).start()
+		return True
+
+	def _loop(self):
+		while not self._stop.is_set():
+			interval = self._getInterval()
+			if not interval or interval <= 0:
+				self._wake.wait()
+				self._wake.clear()
+				continue
+			due = max(self._lastRun + interval, self._startedAt + self._startupDelay, self._blockedUntil)
+			timeout = due - self._clock()
+			if timeout > 0 and self._wake.wait(timeout):
+				self._wake.clear()
+				continue
+			if self._stop.is_set():
+				break
+			if self._cycle(False) is None:
+				# A manual check is running; look again shortly.
+				if self._wake.wait(5):
+					self._wake.clear()
+
+	def _cycle(self, manual, locked=False):
+		if not locked and not self._cycleLock.acquire(False):
+			return None
+		result = CycleResult(manual)
+		try:
+			try:
+				self._runCycle(result)
+			except Exception as error:
+				self._onError(error)
+				result.failed += 1
+		finally:
+			self._lastRun = self._clock()
+			self._cycleLock.release()
+		self._wake.set()
+		if not result.aborted:
+			try:
+				self._onCycleDone(result)
+			except Exception as error:
+				self._onError(error)
+		return result
+
+	def _runCycle(self, result):
+		now = self._clock()
+		if now < self._blockedUntil:
+			result.rateLimitedUntil = self._blockedUntil
+			return
+		for name in self._store.repos:
+			if self._stop.is_set():
+				result.aborted = True
+				break
+			result.checked += 1
+			fetched = self._fetch(name, etag=self._store.etag(name))
+			now = self._clock()
+			changed = self._store.applyResult(name, fetched, now)
+			if fetched.status in ("ok", "notModified"):
+				result.ok += 1
+				if changed:
+					result.changed.append(name)
+				continue
+			result.failed += 1
+			result.errors.append((name, fetched.errorKind, fetched.detail))
+			if fetched.status == "rateLimited":
+				if fetched.rateReset:
+					until = fetched.rateReset
+				else:
+					until = now + (fetched.retryAfter or RATE_LIMIT_DEFAULT_WAIT)
+				until = max(until, now + RATE_LIMIT_MIN_WAIT)
+				self._blockedUntil = until
+				result.rateLimitedUntil = until
+				break
+		if result.ok:
+			self._store.setLastCheck(self._clock())
+		try:
+			self._store.save()
+		except OSError as error:
+			result.saveError = error

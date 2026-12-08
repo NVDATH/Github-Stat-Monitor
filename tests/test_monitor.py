@@ -1,0 +1,179 @@
+# -*- coding: UTF-8 -*-
+import threading
+
+from githubStatMonitor.client import FetchResult
+from githubStatMonitor.monitor import Monitor
+from githubStatMonitor.store import Store
+from helpers import asset, okResult, release
+
+
+class Clock:
+	def __init__(self, now=1000.0):
+		self.now = now
+
+	def __call__(self):
+		return self.now
+
+
+def makeMonitor(fetch, repos=("a/one", "a/two"), interval=600, clock=None):
+	store = Store(None)
+	store.setRepos(list(repos))
+	done = []
+	monitor = Monitor(
+		store, lambda: interval, done.append, fetch=fetch, clock=clock or Clock(), startupDelay=0,
+	)
+	return store, monitor, done
+
+
+def fetchOk(name, etag=None):
+	return okResult([release(1, "v1", [asset(1, 5)])], etag="E")
+
+
+def test_cycleStoresAndReports():
+	store, monitor, done = makeMonitor(fetchOk)
+	result = monitor._cycle(False)
+	assert (result.checked, result.ok, result.failed) == (2, 2, 0)
+	assert store.hasAnyData() and store.lastCheck == 1000.0
+	assert done == [result]
+
+
+def test_changeIsReportedOnSecondCycle():
+	counts = {"n": 5}
+
+	def fetch(name, etag=None):
+		return okResult([release(1, "v1", [asset(1, counts["n"])])])
+	store, monitor, done = makeMonitor(fetch, repos=("a/one",))
+	monitor._cycle(False)
+	counts["n"] = 8
+	result = monitor._cycle(False)
+	assert result.changed == ["a/one"]
+
+
+def test_etagIsSentBack():
+	seen = []
+
+	def fetch(name, etag=None):
+		seen.append(etag)
+		return okResult([release(1, "v1", [asset(1, 5)])], etag="E1")
+	store, monitor, done = makeMonitor(fetch, repos=("a/one",))
+	monitor._cycle(False)
+	monitor._cycle(False)
+	assert seen == [None, "E1"]
+
+
+def test_failureIsCountedAndOthersStillRun():
+	def fetch(name, etag=None):
+		if name == "a/one":
+			result = FetchResult("error")
+			result.errorKind, result.detail = "network", "down"
+			return result
+		return fetchOk(name)
+	store, monitor, done = makeMonitor(fetch)
+	result = monitor._cycle(False)
+	assert (result.ok, result.failed) == (1, 1)
+	assert result.errors == [("a/one", "network", "down")]
+
+
+def test_rateLimitStopsCycleAndBlocks():
+	clock = Clock(1000.0)
+	calls = []
+
+	def fetch(name, etag=None):
+		calls.append(name)
+		result = FetchResult("rateLimited")
+		result.errorKind = "rateLimited"
+		result.rateReset = 5000
+		return result
+	store, monitor, done = makeMonitor(fetch, clock=clock)
+	first = monitor._cycle(True)
+	assert first.rateLimitedUntil == 5000 and calls == ["a/one"]
+	second = monitor._cycle(True)
+	assert second.rateLimitedUntil == 5000 and calls == ["a/one"]  # no new request while blocked
+	clock.now = 5001
+	monitor._cycle(True)
+	assert len(calls) == 2
+
+
+def test_rateResetInThePastStillWaits():
+	clock = Clock(1000.0)
+
+	def fetch(name, etag=None):
+		result = FetchResult("rateLimited")
+		result.errorKind = "rateLimited"
+		result.rateReset = 10
+		return result
+	store, monitor, done = makeMonitor(fetch, clock=clock)
+	assert monitor._cycle(True).rateLimitedUntil >= 1060
+
+
+def test_checkNowRunsInThreadAndRefusesSecond():
+	release_ = threading.Event()
+	finished = threading.Event()
+
+	def fetch(name, etag=None):
+		release_.wait(5)
+		return fetchOk(name)
+	store = Store(None)
+	store.setRepos(["a/one"])
+	monitor = Monitor(store, lambda: 0, lambda result: finished.set(), fetch=fetch)
+	assert monitor.checkNow() is True
+	assert monitor.busy
+	assert monitor.checkNow() is False
+	release_.set()
+	assert finished.wait(5)
+	assert not monitor.busy
+
+
+def test_stopAbortsWithoutCallback():
+	store, monitor, done = makeMonitor(fetchOk)
+	monitor.stop()
+	result = monitor._cycle(False)
+	assert result.aborted and done == []
+
+
+def test_exceptionInFetchIsContained():
+	errors = []
+
+	def fetch(name, etag=None):
+		raise RuntimeError("boom")
+	store = Store(None)
+	store.setRepos(["a/one"])
+	done = []
+	monitor = Monitor(store, lambda: 0, done.append, onError=errors.append, fetch=fetch)
+	result = monitor._cycle(False)
+	assert errors and result.failed == 1 and done == [result]
+	assert not monitor.busy
+
+
+def test_schedulerRunsDueCycleAndStops():
+	ran = threading.Event()
+
+	def fetch(name, etag=None):
+		ran.set()
+		return fetchOk(name)
+	store = Store(None)
+	store.setRepos(["a/one"])
+	monitor = Monitor(store, lambda: 1, lambda result: None, fetch=fetch, startupDelay=0)
+	# lastRun starts at 0, interval 1 s: due immediately.
+	monitor.start()
+	assert ran.wait(5)
+	monitor.stop()
+	monitor._thread.join(5)
+	assert not monitor._thread.is_alive()
+
+
+def test_intervalOffNeverRunsAndWakes():
+	calls = []
+	store = Store(None)
+	store.setRepos(["a/one"])
+	interval = {"v": 0}
+	monitor = Monitor(
+		store, lambda: interval["v"], lambda result: None,
+		fetch=lambda name, etag=None: calls.append(name) or fetchOk(name), startupDelay=0,
+	)
+	monitor.start()
+	monitor._thread.join(0.3)
+	assert calls == []
+	monitor.stop()
+	monitor._thread.join(5)
+	assert not monitor._thread.is_alive()

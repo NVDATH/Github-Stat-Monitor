@@ -1,0 +1,87 @@
+# -*- coding: UTF-8 -*-
+# GitHub Stat Monitor: configuration spec, choices and shared runtime references.
+
+from types import SimpleNamespace
+
+import addonHandler
+import config
+
+addonHandler.initTranslation()
+
+SECTION = "githubStatMonitor"
+
+CONF_SPEC = {
+	# Background check interval in minutes; 0 turns background checks off.
+	"interval": "integer(default=60, min=0, max=1440)",
+	"mode": 'option("latest", "total", default="latest")',
+	"listed": 'option("all", "changed", default="all")',
+	"nameFormat": 'option("repo", "ownerRepo", "repoShort", default="repo")',
+	"announce": 'option("off", "speech", "beep", default="off")',
+	"markSeenOnClose": "boolean(default=True)",
+}
+
+INTERVAL_MINUTES = (0, 5, 10, 15, 20, 30, 45, 60, 120, 240, 360, 720, 1440)
+
+MODE_CHOICES = (
+	# Translators: A choice for which download count is shown for each repository.
+	("latest", _("Latest release only")),
+	# Translators: A choice for which download count is shown for each repository.
+	("total", _("All releases (total)")),
+)
+
+LISTED_CHOICES = (
+	# Translators: A choice for which repositories are listed in the results window.
+	("all", _("All repositories")),
+	# Translators: A choice for which repositories are listed in the results window.
+	("changed", _("Only repositories that changed since last viewed")),
+)
+
+NAME_FORMAT_CHOICES = (
+	# Translators: A choice for how a repository is named in the results list.
+	("repo", _("Repository name")),
+	# Translators: A choice for how a repository is named in the results list.
+	("ownerRepo", _("Owner and repository name")),
+	# Translators: A choice for how a repository is named in the results list.
+	# Repository names of NVDA add-ons often end with "-for-nvda"; this choice leaves that part out.
+	("repoShort", _("Repository name without the \"-for-nvda\" ending")),
+)
+
+ANNOUNCE_CHOICES = (
+	# Translators: A choice for how changes found by a background check are announced.
+	("off", _("Off")),
+	# Translators: A choice for how changes found by a background check are announced.
+	("speech", _("Speak the names of the repositories")),
+	# Translators: A choice for how changes found by a background check are announced.
+	("beep", _("Beep")),
+)
+
+# Set by the global plugin; read by the settings panel.
+runtime = SimpleNamespace(store=None, onChanged=None)
+
+
+def registerConfig():
+	config.conf.spec[SECTION] = CONF_SPEC
+
+
+def get(key):
+	return config.conf[SECTION][key]
+
+
+def intervalLabel(minutes):
+	if minutes == 0:
+		# Translators: A choice for the background check interval: no background checks.
+		return _("Off")
+	if minutes < 60:
+		# Translators: A choice for the background check interval. {minutes} is a number such as 5.
+		return _("{minutes} minutes").format(minutes=minutes)
+	hours = minutes // 60
+	if hours == 1:
+		# Translators: A choice for the background check interval.
+		return _("1 hour")
+	# Translators: A choice for the background check interval. {hours} is a number such as 2.
+	return _("{hours} hours").format(hours=hours)
+
+
+def nearestInterval(minutes):
+	"""Index in INTERVAL_MINUTES of the value closest to minutes (a hand-edited config may hold any number)."""
+	return min(range(len(INTERVAL_MINUTES)), key=lambda index: abs(INTERVAL_MINUTES[index] - minutes))
