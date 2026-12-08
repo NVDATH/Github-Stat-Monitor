@@ -1,98 +1,136 @@
 # -*- coding: UTF-8 -*-
 # GitHub Stat Monitor: turns a store View into the rows of the results list.
 # No NVDA imports. Text is formatted (and translated) by the dialog, not here.
+#
+# The results list works like folders. A path says where the list is: () is the list of repositories,
+# (repoKey,) is the releases of one repository and (repoKey, releaseId) is the files of one release.
 
 from .store import repoKey
-
-_SUFFIX = "-for-nvda"
 
 
 def displayName(repo, style):
 	"""Name shown for "owner/name" according to the name format setting."""
 	owner, sep, name = repo.partition("/")
-	if not sep:
+	if not sep or style == "ownerRepo":
 		return repo
-	if style == "ownerRepo":
-		return repo
-	if style == "repoShort" and name.lower().endswith(_SUFFIX) and len(name) > len(_SUFFIX):
-		return name[:-len(_SUFFIX)]
 	return name
 
 
+def shownName(repo, alias, style):
+	"""The name the user wants to see: the alias when there is one, else the name format."""
+	return alias or displayName(repo, style)
+
+
+def releaseKey(repoRowKey, releaseId):
+	return "%s#%d" % (repoRowKey, releaseId)
+
+
+def keyOfPath(path):
+	"""Key of the row that opens path, so the list can focus it again after going back."""
+	if not path:
+		return None
+	if len(path) == 1:
+		return path[0]
+	return releaseKey(path[0], path[1])
+
+
 class Row:
-	"""One visible row. kind: "repo", "release", "asset", "error" or "pending"."""
+	"""One visible row. kind: "repo", "release", "asset", "error" or "pending".
+
+	repo is the "owner/name" the row belongs to. path is where the row leads when opened, or None.
+	"""
 
 	__slots__ = (
-		"kind", "key", "parentKey", "level", "name", "prerelease", "count", "delta",
-		"isNew", "errorKind", "errorDetail", "expandable", "expanded",
+		"kind", "key", "repo", "name", "prerelease", "count", "errorKind", "errorDetail", "path",
 	)
 
-	def __init__(self, kind, key, level, name, parentKey=None, prerelease=False, count=None,
-			delta=0, isNew=False, errorKind=None, errorDetail="", expandable=False, expanded=False):
+	def __init__(self, kind, key, repo, name, prerelease=False, count=None, errorKind=None,
+			errorDetail="", path=None):
 		self.kind = kind
 		self.key = key
-		self.parentKey = parentKey
-		self.level = level
+		self.repo = repo
 		self.name = name
 		self.prerelease = prerelease
 		self.count = count
-		self.delta = delta
-		self.isNew = isNew
 		self.errorKind = errorKind
 		self.errorDetail = errorDetail
-		self.expandable = expandable
-		self.expanded = expanded
+		self.path = path
 
 
-def buildRows(view, mode, onlyChanged, nameStyle, expanded):
-	"""Flat list of the visible rows.
+def resolve(view, path):
+	"""(repo view, release view or None) for a path, (None, None) for the top, None if it is not valid."""
+	if not path:
+		return (None, None)
+	repo = next((item for item in view.views if repoKey(item.name) == path[0]), None)
+	if repo is None or not repo.hasData or not repo.releases:
+		return None
+	if len(path) == 1:
+		return (repo, None)
+	release = next((item for item in repo.releases if item.id == path[1]), None)
+	if release is None or not release.assets:
+		return None
+	return (repo, release)
 
-	mode is "latest" or "total". With onlyChanged, repositories that have data but did not change since
-	they were last viewed are left out; repositories without data always stay, so a failure is visible.
-	expanded is a set of row keys.
+
+def levelInfo(view, path, nameStyle):
+	"""What the title of the window needs: None for the top, else name, tag and total of the open level."""
+	resolved = resolve(view, path)
+	if not resolved or resolved[0] is None:
+		return None
+	repo, release = resolved
+	name = shownName(repo.name, repo.alias, nameStyle)
+	if release is None:
+		return {"name": name, "tag": None, "total": repo.total}
+	return {"name": name, "tag": release.tag, "total": release.count}
+
+
+def buildRows(view, mode, onlyChanged, nameStyle, path=()):
+	"""Flat list of the rows of one level.
+
+	mode is "latest" or "total". At the top, with onlyChanged, repositories that have data but did not
+	change since they were last viewed are left out; repositories without data always stay, so a failure
+	is visible. A path that is not valid any more gives the top level.
 	"""
+	resolved = resolve(view, path)
+	if resolved is None:
+		resolved = (None, None)
+	repo, release = resolved
+	if repo is None:
+		return _repoRows(view, mode, onlyChanged, nameStyle)
+	rowKey = repoKey(repo.name)
+	if release is None:
+		return [
+			Row(
+				"release", releaseKey(rowKey, item.id), repo.name, item.tag, prerelease=item.prerelease,
+				count=item.count, path=(rowKey, item.id) if item.assets else None,
+			)
+			for item in repo.releases
+		]
+	return [
+		Row("asset", "%s#%d" % (releaseKey(rowKey, release.id), asset.id), repo.name, asset.name, count=asset.count)
+		for asset in release.assets
+	]
+
+
+def _repoRows(view, mode, onlyChanged, nameStyle):
 	rows = []
 	for repo in view.views:
 		if onlyChanged and repo.hasData and not repo.changed(mode):
 			continue
-		repoRowKey = repoKey(repo.name)
-		name = displayName(repo.name, nameStyle)
+		rowKey = repoKey(repo.name)
+		name = shownName(repo.name, repo.alias, nameStyle)
 		if not repo.hasData:
 			error = repo.error or {}
 			rows.append(Row(
-				"error" if repo.error else "pending", repoRowKey, 0, name,
+				"error" if repo.error else "pending", rowKey, repo.name, name,
 				errorKind=error.get("kind"), errorDetail=error.get("detail", ""),
 			))
 			continue
 		if mode == "latest":
-			latest = repo.latest
-			count = latest.count if latest else None
-			delta = latest.delta if latest else 0
-			isNew = bool(latest and latest.isNew)
+			count = repo.latest.count if repo.latest else None
 		else:
 			count = repo.total if repo.releases else None
-			delta = repo.totalDelta
-			isNew = False
-		isExpanded = repoRowKey in expanded and bool(repo.releases)
 		rows.append(Row(
-			"repo", repoRowKey, 0, name, count=count, delta=delta, isNew=isNew,
-			expandable=bool(repo.releases), expanded=isExpanded,
+			"repo", rowKey, repo.name, name, count=count, path=(rowKey,) if repo.releases else None,
 		))
-		if not isExpanded:
-			continue
-		for release in repo.releases:
-			releaseKey = "%s#%d" % (repoRowKey, release.id)
-			releaseExpanded = releaseKey in expanded and bool(release.assets)
-			rows.append(Row(
-				"release", releaseKey, 1, release.tag, parentKey=repoRowKey,
-				prerelease=release.prerelease, count=release.count, delta=release.delta,
-				isNew=release.isNew, expandable=bool(release.assets), expanded=releaseExpanded,
-			))
-			if not releaseExpanded:
-				continue
-			for asset in release.assets:
-				rows.append(Row(
-					"asset", "%s#%d" % (releaseKey, asset.id), 2, asset.name, parentKey=releaseKey,
-					count=asset.count, delta=asset.delta,
-				))
 	return rows

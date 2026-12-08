@@ -53,6 +53,7 @@ class FetchResult:
 		self.etag = None
 		self.errorKind = None
 		self.detail = ""
+		self.rateLimit = None
 		self.rateRemaining = None
 		self.rateReset = None
 		self.retryAfter = None
@@ -69,6 +70,7 @@ def _toInt(value):
 def _readRate(result, headers):
 	if headers is None:
 		return
+	result.rateLimit = _toInt(headers.get("X-RateLimit-Limit"))
 	result.rateRemaining = _toInt(headers.get("X-RateLimit-Remaining"))
 	result.rateReset = _toInt(headers.get("X-RateLimit-Reset"))
 	result.retryAfter = _toInt(headers.get("Retry-After"))

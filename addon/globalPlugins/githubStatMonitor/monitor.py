@@ -65,12 +65,15 @@ class Monitor:
 	def busy(self):
 		return self._cycleLock.locked()
 
-	def checkNow(self):
-		"""Start a check in a worker thread. Returns False if one is already running."""
+	def checkNow(self, names=None):
+		"""Start a check in a worker thread, of every repository or only of names.
+
+		Returns False if one is already running.
+		"""
 		if not self._cycleLock.acquire(False):
 			return False
 		threading.Thread(
-			target=self._cycle, args=(True, True), name="GithubStatMonitorManual", daemon=True,
+			target=self._cycle, args=(True, True, names), name="GithubStatMonitorManual", daemon=True,
 		).start()
 		return True
 
@@ -93,13 +96,13 @@ class Monitor:
 				if self._wake.wait(5):
 					self._wake.clear()
 
-	def _cycle(self, manual, locked=False):
+	def _cycle(self, manual, locked=False, names=None):
 		if not locked and not self._cycleLock.acquire(False):
 			return None
 		result = CycleResult(manual)
 		try:
 			try:
-				self._runCycle(result)
+				self._runCycle(result, names)
 			except Exception as error:
 				self._onError(error)
 				result.failed += 1
@@ -114,12 +117,16 @@ class Monitor:
 				self._onError(error)
 		return result
 
-	def _runCycle(self, result):
+	def _runCycle(self, result, names=None):
 		now = self._clock()
 		if now < self._blockedUntil:
 			result.rateLimitedUntil = self._blockedUntil
 			return
-		for name in self._store.repos:
+		repos = self._store.repos
+		if names is not None:
+			wanted = {name.lower() for name in names}
+			repos = [name for name in repos if name.lower() in wanted]
+		for name in repos:
 			if self._stop.is_set():
 				result.aborted = True
 				break
@@ -127,6 +134,8 @@ class Monitor:
 			fetched = self._fetch(name, etag=self._store.etag(name))
 			now = self._clock()
 			changed = self._store.applyResult(name, fetched, now)
+			if fetched.rateRemaining is not None and fetched.rateReset:
+				self._store.setRate(fetched.rateLimit, fetched.rateRemaining, fetched.rateReset, now)
 			if fetched.status in ("ok", "notModified"):
 				result.ok += 1
 				if changed:

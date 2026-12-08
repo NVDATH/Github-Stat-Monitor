@@ -70,8 +70,9 @@ class ReleaseView:
 class RepoView:
 	"""One repository with counts and differences since the baseline (the last time it was viewed)."""
 
-	def __init__(self, name, hasData=False, error=None, releases=None, latest=None):
+	def __init__(self, name, hasData=False, error=None, releases=None, latest=None, alias=""):
 		self.name = name
+		self.alias = alias
 		self.hasData = hasData
 		self.error = error
 		self.releases = releases or []
@@ -92,18 +93,19 @@ class RepoView:
 
 
 class View:
-	def __init__(self, views, snapshots, lastCheck):
+	def __init__(self, views, snapshots, lastCheck, rate=None):
 		self.views = views
 		self.snapshots = snapshots
 		self.lastCheck = lastCheck
+		self.rate = rate
 
 	def countChanged(self, mode):
 		return sum(1 for repo in self.views if repo.hasData and repo.changed(mode))
 
 
-def _makeRepoView(name, entry):
+def _makeRepoView(name, entry, alias=""):
 	if entry is None or entry["releases"] is None:
-		return RepoView(name, hasData=False, error=entry["error"] if entry else None)
+		return RepoView(name, hasData=False, error=entry["error"] if entry else None, alias=alias)
 	baseline = entry["baseline"] or {}
 	releases = []
 	for release in entry["releases"]:
@@ -123,7 +125,18 @@ def _makeRepoView(name, entry):
 	latest = None
 	if latestSource is not None:
 		latest = next(release for release in releases if release.id == latestSource["id"])
-	return RepoView(name, hasData=True, error=entry["error"], releases=releases, latest=latest)
+	return RepoView(name, hasData=True, error=entry["error"], releases=releases, latest=latest, alias=alias)
+
+
+def _cleanRate(rate):
+	"""The stored rate limit state, or None when it is missing or damaged."""
+	try:
+		return {
+			"limit": int(rate["limit"]), "remaining": int(rate["remaining"]),
+			"reset": int(rate["reset"]), "seen": float(rate["seen"]),
+		}
+	except (KeyError, TypeError, ValueError):
+		return None
 
 
 class Store:
@@ -132,6 +145,8 @@ class Store:
 		self._lock = threading.RLock()
 		self._repos = []
 		self._data = {}
+		self._aliases = {}
+		self._rate = None
 		self._lastCheck = 0.0
 		self.loadError = None
 
@@ -146,14 +161,19 @@ class Store:
 			repos = [str(name) for name in raw.get("repos", [])]
 			data = raw.get("data", {})
 			lastCheck = float(raw.get("lastCheck", 0))
-			if not isinstance(data, dict):
+			aliases = raw.get("aliases", {})
+			if not isinstance(data, dict) or not isinstance(aliases, dict):
 				raise ValueError("data is not a dictionary")
+			aliases = {repoKey(str(key)): str(value) for key, value in aliases.items() if value}
+			rate = _cleanRate(raw.get("rate"))
 		except (OSError, ValueError, AttributeError, TypeError) as error:
 			self.loadError = error
 			return
 		with self._lock:
 			self._repos = repos
 			self._data = data
+			self._aliases = aliases
+			self._rate = rate
 			self._lastCheck = lastCheck
 
 	def save(self):
@@ -165,6 +185,8 @@ class Store:
 				"version": STORE_VERSION,
 				"lastCheck": self._lastCheck,
 				"repos": list(self._repos),
+				"aliases": dict(self._aliases),
+				"rate": self._rate,
 				"data": self._data,
 			}
 			text = json.dumps(payload, ensure_ascii=False)
@@ -180,18 +202,39 @@ class Store:
 		with self._lock:
 			return list(self._repos)
 
-	def setRepos(self, names):
-		"""Replace the list. Data of repositories that stay is kept, the rest is dropped."""
+	@property
+	def entries(self):
+		"""[(repository, alias)] in the order shown to the user. The alias is "" when there is none."""
+		with self._lock:
+			return [(name, self._aliases.get(repoKey(name), "")) for name in self._repos]
+
+	def aliasOf(self, name):
+		with self._lock:
+			return self._aliases.get(repoKey(name), "")
+
+	def setEntries(self, entries):
+		"""Replace the list with [(repository, alias)]. Data of repositories that stay is kept, the rest is dropped."""
 		with self._lock:
 			seen = set()
 			cleaned = []
-			for name in names:
+			aliases = {}
+			for name, alias in entries:
 				key = repoKey(name)
-				if key not in seen:
-					seen.add(key)
-					cleaned.append(name)
+				if key in seen:
+					continue
+				seen.add(key)
+				cleaned.append(name)
+				alias = (alias or "").strip()
+				if alias:
+					aliases[key] = alias
 			self._repos = cleaned
+			self._aliases = aliases
 			self._data = {key: value for key, value in self._data.items() if key in seen}
+
+	def setRepos(self, names):
+		"""Replace the list of repositories, keeping the alias of those that stay."""
+		with self._lock:
+			self.setEntries([(name, self._aliases.get(repoKey(name), "")) for name in names])
 
 	@property
 	def lastCheck(self):
@@ -201,6 +244,18 @@ class Store:
 	def setLastCheck(self, when):
 		with self._lock:
 			self._lastCheck = when
+
+	@property
+	def rate(self):
+		"""The rate limit state seen in the last response of GitHub, or None."""
+		with self._lock:
+			return dict(self._rate) if self._rate else None
+
+	def setRate(self, limit, remaining, reset, now):
+		with self._lock:
+			if limit is None:
+				limit = self._rate["limit"] if self._rate else 60
+			self._rate = {"limit": limit, "remaining": remaining, "reset": reset, "seen": now}
 
 	def etag(self, name):
 		with self._lock:
@@ -256,7 +311,7 @@ class Store:
 			for name in self._repos:
 				key = repoKey(name)
 				entry = self._data.get(key)
-				views.append(_makeRepoView(name, entry))
+				views.append(_makeRepoView(name, entry, self._aliases.get(key, "")))
 				if entry is not None and entry["releases"] is not None:
 					snapshots[key] = snapshotOf(entry["releases"])
-			return View(views, snapshots, self._lastCheck)
+			return View(views, snapshots, self._lastCheck, dict(self._rate) if self._rate else None)

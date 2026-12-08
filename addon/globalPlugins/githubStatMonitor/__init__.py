@@ -16,17 +16,18 @@ import queueHandler
 import scriptHandler
 import tones
 import ui
+import wx
 from logHandler import log
 
 from . import settings
-from .dialogs import GithubStatMonitorSettingsPanel, ResultsDialog, errorText
+from .dialogs import GithubStatMonitorSettingsPanel, ResultsDialog, errorText, manageRepositories
 from .monitor import Monitor
-from .rows import buildRows, displayName
+from .rows import buildRows, shownName
 from .store import Store
 
 addonHandler.initTranslation()
 
-PROGRESS_INTERVAL = 2.0
+PROGRESS_INTERVAL = 1.5
 PROGRESS_PITCH = 600
 PROGRESS_LENGTH = 40
 
@@ -63,6 +64,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		self._terminated = False
 		self._beeper = None
 		self._openAfterCheck = False
+		self._manualDone = None
 		self._intervalSeconds = 0
 		settings.registerConfig()
 		self.store = Store(os.path.join(globalVars.appArgs.configPath, "githubStatMonitor.json"))
@@ -137,24 +139,39 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 	def script_showAllResults(self, gesture):
 		self._showResults(forceAll=True)
 
+	@scriptHandler.script(
+		# Translators: Description of a command in the Input Gestures dialog.
+		description=_("Opens the list of repositories to add, rename, reorder and remove them"),
+	)
+	def script_manageRepositories(self, gesture):
+		# A modal dialog must not be opened from the gesture's own call stack.
+		wx.CallAfter(manageRepositories, gui.mainFrame, True)
+
 	# Manual check
 
-	def _startManualCheck(self, openAfter):
+	def _startManualCheck(self, openAfter, names=None, onDone=None):
+		"""Check names (every repository when None). onDone(result) may take over the spoken result."""
 		if not self.store.repos:
 			self._sayNoRepositories()
 			return False
 		# Start the beeper first: a very fast check could otherwise finish before it exists.
 		self._stopBeeper()
 		self._openAfterCheck = openAfter
+		self._manualDone = onDone
 		self._beeper = _ProgressBeeper()
 		self._beeper.start()
-		if not self.monitor.checkNow():
+		if not self.monitor.checkNow(names):
 			self._stopBeeper()
 			self._openAfterCheck = False
+			self._manualDone = None
 			# Translators: Spoken when a check is requested while another one is still running.
 			ui.message(_("A check is already running"))
 			return False
 		return True
+
+	def startRefresh(self, names, onDone):
+		"""Used by the results window to fetch names again; the window gets the result in onDone."""
+		return self._startManualCheck(openAfter=False, names=names, onDone=onDone)
 
 	def _sayNoRepositories(self):
 		# Translators: Spoken when a command needs repositories but none were added.
@@ -178,6 +195,9 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 			self._stopBeeper()
 			openAfter = self._openAfterCheck
 			self._openAfterCheck = False
+			onDone, self._manualDone = self._manualDone, None
+			if onDone is not None and onDone(result):
+				return
 			if openAfter and self.store.hasAnyData():
 				self._showResults(forceAll=False)
 				return
@@ -185,7 +205,8 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		elif result.changed:
 			self._announceBackgroundChanges(result)
 
-	def _manualSummary(self, result):
+	def problemText(self, result):
+		"""What to say when a check was refused or failed for every repository, else None."""
 		if result.rateLimitedUntil:
 			clock = time.strftime("%H:%M", time.localtime(result.rateLimitedUntil))
 			# Translators: Spoken when GitHub refused requests because of its rate limit.
@@ -195,6 +216,12 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 			name, kind, detail = result.errors[0]
 			# Translators: Spoken when every repository failed to update. {reason} says why.
 			return _("Check failed: {reason}").format(reason=errorText(kind, detail))
+		return None
+
+	def _manualSummary(self, result):
+		problem = self.problemText(result)
+		if problem:
+			return problem
 		view = self.store.buildView()
 		changed = view.countChanged(settings.get("mode"))
 		if changed:
@@ -215,7 +242,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		how = settings.get("announce")
 		if how == "speech":
 			style = settings.get("nameFormat")
-			names = ", ".join(displayName(name, style) for name in result.changed)
+			names = ", ".join(shownName(name, self.store.aliasOf(name), style) for name in result.changed)
 			# Translators: Spoken when a background check found changes. {names} lists the repositories.
 			ui.message(_("Download counts changed: {names}").format(names=names))
 		elif how == "beep":
@@ -249,7 +276,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		onSeen = self._markSeen if settings.get("markSeenOnClose") else None
 		gui.mainFrame.prePopup()
 		try:
-			dialog = ResultsDialog(gui.mainFrame, view, mode, onlyChanged, style, onSeen)
+			dialog = ResultsDialog(gui.mainFrame, self, view, mode, onlyChanged, style, onSeen)
 			ResultsDialog.instance = dialog
 			dialog.Show()
 		except Exception:

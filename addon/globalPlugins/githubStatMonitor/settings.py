@@ -15,7 +15,7 @@ CONF_SPEC = {
 	"interval": "integer(default=60, min=0, max=1440)",
 	"mode": 'option("latest", "total", default="latest")',
 	"listed": 'option("all", "changed", default="all")',
-	"nameFormat": 'option("repo", "ownerRepo", "repoShort", default="repo")',
+	"nameFormat": 'option("repo", "ownerRepo", default="repo")',
 	"announce": 'option("off", "speech", "beep", default="off")',
 	"markSeenOnClose": "boolean(default=True)",
 }
@@ -41,9 +41,6 @@ NAME_FORMAT_CHOICES = (
 	("repo", _("Repository name")),
 	# Translators: A choice for how a repository is named in the results list.
 	("ownerRepo", _("Owner and repository name")),
-	# Translators: A choice for how a repository is named in the results list.
-	# Repository names of NVDA add-ons often end with "-for-nvda"; this choice leaves that part out.
-	("repoShort", _("Repository name without the \"-for-nvda\" ending")),
 )
 
 ANNOUNCE_CHOICES = (
