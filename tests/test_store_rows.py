@@ -128,6 +128,52 @@ def test_corruptFileStartsEmpty(tmp_path):
 	assert store2.repos == [] and store2.loadError is not None
 
 
+# aliases and rate limit state
+
+def test_entriesAliasesAndOrder():
+	store = makeStore()
+	store.setEntries([("owner/beta-for-nvda", "beta"), ("Owner/alpha", ""), ("OWNER/ALPHA", "dup")])
+	assert store.entries == [("owner/beta-for-nvda", "beta"), ("Owner/alpha", "")]
+	assert store.repos == ["owner/beta-for-nvda", "Owner/alpha"]
+	assert store.aliasOf("OWNER/beta-for-nvda") == "beta" and store.aliasOf("Owner/alpha") == ""
+	# setRepos keeps the aliases of the repositories that stay
+	store.setRepos(["Owner/alpha", "owner/beta-for-nvda"])
+	assert store.entries == [("Owner/alpha", ""), ("owner/beta-for-nvda", "beta")]
+	assert [view.alias for view in store.buildView().views] == ["", "beta"]
+	store.setEntries([("Owner/alpha", "  A  ")])
+	assert store.entries == [("Owner/alpha", "A")] and store.aliasOf("owner/beta-for-nvda") == ""
+
+
+def test_aliasKeepsDataWhenReordered():
+	store = makeStore()
+	store.applyResult("Owner/alpha", okResult(v1()), 1)
+	store.setEntries([("owner/beta-for-nvda", ""), ("Owner/alpha", "first")])
+	assert store.buildView().views[1].hasData
+
+
+def test_rateState(tmp_path):
+	store = makeStore(tmp_path)
+	assert store.rate is None and store.buildView().rate is None
+	store.setRate(60, 52, 5000, 100.0)
+	assert store.rate == {"limit": 60, "remaining": 52, "reset": 5000, "seen": 100.0}
+	store.setRate(None, 51, 5000, 101.0)
+	assert store.rate["limit"] == 60 and store.buildView().rate["remaining"] == 51
+	store.setEntries([("Owner/alpha", "A")])
+	store.save()
+	copy = Store(store._path)
+	copy.load()
+	assert copy.rate == store.rate and copy.entries == [("Owner/alpha", "A")]
+
+
+def test_damagedRateAndAliasesAreHandled(tmp_path):
+	path = tmp_path / "s.json"
+	path.write_text(json.dumps({"repos": ["a/b"], "data": {}, "rate": {"limit": "x"}, "aliases": {"A/B": "ab"}}),
+		encoding="utf-8")
+	store = Store(str(path))
+	store.load()
+	assert store.loadError is None and store.rate is None and store.entries == [("a/b", "ab")]
+
+
 # rows
 
 def twoRepoView():
@@ -141,35 +187,60 @@ def twoRepoView():
 	return store.buildView()
 
 
-def test_displayName():
+def test_displayNameAndShownName():
 	assert rowsModule.displayName("o/r-for-nvda", "repo") == "r-for-nvda"
 	assert rowsModule.displayName("o/r-for-nvda", "ownerRepo") == "o/r-for-nvda"
-	assert rowsModule.displayName("o/r-for-nvda", "repoShort") == "r"
-	assert rowsModule.displayName("o/-for-nvda", "repoShort") == "-for-nvda"
+	assert rowsModule.displayName("noslash", "repo") == "noslash"
+	assert rowsModule.shownName("o/r", "Mine", "ownerRepo") == "Mine"
+	assert rowsModule.shownName("o/r", "", "ownerRepo") == "o/r"
 
 
-def test_rowsCollapsedAndOnlyChanged():
+def test_topLevelRowsAndOnlyChanged():
 	view = twoRepoView()
-	rows = rowsModule.buildRows(view, "latest", False, "repo", set())
+	rows = rowsModule.buildRows(view, "latest", False, "repo")
 	assert [r.name for r in rows] == ["alpha", "beta-for-nvda"]
-	assert rows[0].count == 6 and rows[0].delta == 3 and rows[0].expandable and not rows[0].expanded
-	changedOnly = rowsModule.buildRows(view, "latest", True, "repoShort", set())
+	assert rows[0].count == 6 and rows[0].path == (repoKey("Owner/alpha"),) and rows[0].repo == "Owner/alpha"
+	changedOnly = rowsModule.buildRows(view, "latest", True, "repo")
 	assert [r.name for r in changedOnly] == ["alpha"]
-	assert rowsModule.buildRows(view, "total", True, "repo", set())[0].count == 11
+	assert rowsModule.buildRows(view, "total", True, "repo")[0].count == 11
 
 
-def test_rowsExpandedNesting():
+def test_aliasIsUsedAsName():
+	store = makeStore()
+	store.setEntries([("Owner/alpha", "My alpha"), ("owner/beta-for-nvda", "")])
+	store.applyResult("Owner/alpha", okResult(v1()), 1)
+	rows = rowsModule.buildRows(store.buildView(), "latest", False, "ownerRepo")
+	assert [r.name for r in rows] == ["My alpha", "owner/beta-for-nvda"]
+
+
+def test_levelsLikeFolders():
 	view = twoRepoView()
 	key = repoKey("Owner/alpha")
-	rows = rowsModule.buildRows(view, "latest", True, "repo", {key})
-	assert [(r.kind, r.level) for r in rows] == [("repo", 0), ("release", 1), ("release", 1)]
-	assert rows[1].parentKey == key and rows[1].count == 6
-	releaseKey = rows[1].key
-	rows = rowsModule.buildRows(view, "latest", True, "repo", {key, releaseKey})
-	assert [(r.kind, r.level) for r in rows] == [
-		("repo", 0), ("release", 1), ("asset", 2), ("asset", 2), ("release", 1),
+	releases = rowsModule.buildRows(view, "latest", True, "repo", (key,))
+	assert [(r.kind, r.name, r.count) for r in releases] == [("release", "v1.1", 6), ("release", "v1.0", 5)]
+	assert releases[0].path == (key, 11) and releases[0].key == "%s#11" % key
+	files = rowsModule.buildRows(view, "latest", True, "repo", (key, 11))
+	assert [(r.kind, r.name, r.count, r.path) for r in files] == [
+		("asset", "a.addon", 4, None), ("asset", "b.addon", 2, None),
 	]
-	assert rows[2].name == "a.addon" and rows[2].delta == 3 and rows[2].parentKey == releaseKey
+	assert rowsModule.keyOfPath(()) is None and rowsModule.keyOfPath((key,)) == key
+	assert rowsModule.keyOfPath((key, 11)) == releases[0].key
+
+
+def test_levelInfoForTheTitle():
+	view = twoRepoView()
+	key = repoKey("Owner/alpha")
+	assert rowsModule.levelInfo(view, (), "repo") is None
+	assert rowsModule.levelInfo(view, (key,), "repo") == {"name": "alpha", "tag": None, "total": 11}
+	assert rowsModule.levelInfo(view, (key, 11), "ownerRepo") == {"name": "Owner/alpha", "tag": "v1.1", "total": 6}
+	assert rowsModule.levelInfo(view, (key, 999), "repo") is None
+	assert rowsModule.levelInfo(view, ("nobody/none",), "repo") is None
+
+
+def test_invalidPathFallsBackToTop():
+	view = twoRepoView()
+	rows = rowsModule.buildRows(view, "latest", False, "repo", ("gone/repo", 1))
+	assert [r.kind for r in rows] == ["repo", "repo"]
 
 
 def test_rowsErrorPendingNoReleases():
@@ -179,7 +250,8 @@ def test_rowsErrorPendingNoReleases():
 	store.applyResult("Owner/alpha", failed, 1)
 	store.applyResult("owner/beta-for-nvda", okResult([]), 1)
 	view = store.buildView()
-	rows = rowsModule.buildRows(view, "latest", True, "repo", set())
+	rows = rowsModule.buildRows(view, "latest", True, "repo")
 	assert [r.kind for r in rows] == ["error"]  # a repository without changes is filtered, errors stay
-	rows = rowsModule.buildRows(view, "latest", False, "repo", set())
-	assert rows[1].count is None and not rows[1].expandable
+	rows = rowsModule.buildRows(view, "latest", False, "repo")
+	assert rows[1].count is None and rows[1].path is None
+	assert rowsModule.levelInfo(view, (repoKey("owner/beta-for-nvda"),), "repo") is None

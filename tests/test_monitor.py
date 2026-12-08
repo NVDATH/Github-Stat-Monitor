@@ -177,3 +177,41 @@ def test_intervalOffNeverRunsAndWakes():
 	monitor.stop()
 	monitor._thread.join(5)
 	assert not monitor._thread.is_alive()
+
+
+def test_checkOnlyTheNamedRepositories():
+	calls = []
+
+	def fetch(name, etag=None):
+		calls.append(name)
+		return fetchOk(name)
+	store, monitor, done = makeMonitor(fetch, repos=("a/one", "a/two", "a/three"))
+	result = monitor._cycle(True, False, ["A/TWO", "x/unknown"])
+	assert calls == ["a/two"] and (result.checked, result.ok) == (1, 1)
+	assert store.buildView().views[0].hasData is False and store.buildView().views[1].hasData
+
+
+def test_rateStateIsStoredFromResponses():
+	def fetch(name, etag=None):
+		result = fetchOk(name)
+		result.rateLimit, result.rateRemaining, result.rateReset = 60, 47, 9000
+		return result
+	store, monitor, done = makeMonitor(fetch, repos=("a/one",))
+	assert store.rate is None
+	monitor._cycle(False)
+	assert store.rate == {"limit": 60, "remaining": 47, "reset": 9000, "seen": 1000.0}
+
+
+def test_checkNowPassesNames():
+	seen = []
+	finished = threading.Event()
+
+	def fetch(name, etag=None):
+		seen.append(name)
+		return fetchOk(name)
+	store = Store(None)
+	store.setRepos(["a/one", "a/two"])
+	monitor = Monitor(store, lambda: 0, lambda result: finished.set(), fetch=fetch)
+	assert monitor.checkNow(["a/two"]) is True
+	assert finished.wait(5)
+	assert seen == ["a/two"]

@@ -74,9 +74,10 @@ def test_okParsesAndSkipsDrafts():
 
 
 def test_sendsEtagAndHandles304():
-	urlopen = opener(httpError(304, {"X-RateLimit-Remaining": "50"}))
+	urlopen = opener(httpError(304, {"X-RateLimit-Limit": "60", "X-RateLimit-Remaining": "50"}))
 	result = client.fetchReleases("a/b", etag="W/\"1\"", urlopen=urlopen)
 	assert result.status == "notModified"
+	assert (result.rateLimit, result.rateRemaining) == (60, 50)
 	assert urlopen.calls[0].get_header("If-none-match") == "W/\"1\""
 	assert urlopen.calls[0].get_header("User-agent")
 
