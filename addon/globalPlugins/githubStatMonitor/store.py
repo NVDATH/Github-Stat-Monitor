@@ -272,6 +272,9 @@ class Store:
 		"""Store one fetch result. Returns True when a repository that already had data changed."""
 		with self._lock:
 			key = repoKey(name)
+			if all(repoKey(repo) != key for repo in self._repos):
+				# The repository was removed while it was being fetched.
+				return False
 			entry = self._data.get(key)
 			if entry is None:
 				entry = self._data[key] = {

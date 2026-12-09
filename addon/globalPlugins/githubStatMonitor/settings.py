@@ -18,6 +18,8 @@ CONF_SPEC = {
 	"nameFormat": 'option("repo", "ownerRepo", default="repo")',
 	"announce": 'option("off", "speech", "beep", default="off")',
 	"markSeenOnClose": "boolean(default=True)",
+	"showChange": "boolean(default=False)",
+	"sort": 'option("manual", "mostFirst", "leastFirst", default="manual")',
 }
 
 INTERVAL_MINUTES = (0, 5, 10, 15, 20, 30, 45, 60, 120, 240, 360, 720, 1440)
@@ -43,6 +45,15 @@ NAME_FORMAT_CHOICES = (
 	("ownerRepo", _("Owner and repository name")),
 )
 
+SORT_CHOICES = (
+	# Translators: A choice for the order of the repositories in the results window.
+	("manual", _("As arranged in the list")),
+	# Translators: A choice for the order of the repositories in the results window.
+	("mostFirst", _("Most downloads first")),
+	# Translators: A choice for the order of the repositories in the results window.
+	("leastFirst", _("Fewest downloads first")),
+)
+
 ANNOUNCE_CHOICES = (
 	# Translators: A choice for how changes found by a background check are announced.
 	("off", _("Off")),
@@ -53,7 +64,7 @@ ANNOUNCE_CHOICES = (
 )
 
 # Set by the global plugin; read by the settings panel.
-runtime = SimpleNamespace(store=None, onChanged=None)
+runtime = SimpleNamespace(store=None, onChanged=None, openWindow=None)
 
 
 def registerConfig():

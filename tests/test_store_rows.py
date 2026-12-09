@@ -255,3 +255,53 @@ def test_rowsErrorPendingNoReleases():
 	rows = rowsModule.buildRows(view, "latest", False, "repo")
 	assert rows[1].count is None and rows[1].path is None
 	assert rowsModule.levelInfo(view, (repoKey("owner/beta-for-nvda"),), "repo") is None
+
+
+def test_changeIsKeptOnTheRowsForTheInlineText():
+	view = twoRepoView()
+	key = repoKey("Owner/alpha")
+	top = rowsModule.buildRows(view, "latest", False, "repo")
+	assert (top[0].delta, top[0].isNew) == (3, False) and (top[1].delta, top[1].isNew) == (0, False)
+	assert rowsModule.buildRows(view, "total", False, "repo")[0].delta == 3
+	releases = rowsModule.buildRows(view, "latest", False, "repo", (key,))
+	assert [(r.delta, r.isNew) for r in releases] == [(3, False), (0, False)]
+	files = rowsModule.buildRows(view, "latest", False, "repo", (key, 11))
+	assert [f.delta for f in files] == [3, 0]
+
+
+def test_newReleaseIsMarkedNewOnTheRow():
+	store = makeStore()
+	store.applyResult("Owner/alpha", okResult(v1()), 1)
+	store.applyResult("Owner/alpha", okResult([release(11, "v1.1", [asset(110, 2)])] + v1()), 2)
+	rows = rowsModule.buildRows(store.buildView(), "latest", False, "repo")
+	assert rows[0].isNew and rows[0].count == 2
+
+
+def test_sortByDownloads():
+	store = Store(None)
+	store.setRepos(["a/low", "a/high", "a/none", "a/mid", "a/err"])
+	store.applyResult("a/low", okResult([release(1, "v", [asset(1, 1)])]), 1)
+	store.applyResult("a/high", okResult([release(2, "v", [asset(2, 90)])]), 1)
+	store.applyResult("a/none", okResult([]), 1)
+	store.applyResult("a/mid", okResult([release(3, "v", [asset(3, 30)])]), 1)
+	failed = FetchResult("error")
+	failed.errorKind, failed.detail = "network", ""
+	store.applyResult("a/err", failed, 1)
+	view = store.buildView()
+	names = lambda sort: [r.name for r in rowsModule.buildRows(view, "latest", False, "ownerRepo", (), sort)]
+	assert names("manual") == ["a/low", "a/high", "a/none", "a/mid", "a/err"]
+	assert names("mostFirst") == ["a/high", "a/mid", "a/low", "a/none", "a/err"]
+	assert names("leastFirst") == ["a/low", "a/mid", "a/high", "a/none", "a/err"]
+	# The order only applies to the repositories; the releases keep GitHub's order.
+	store2 = makeStore()
+	store2.applyResult("Owner/alpha", okResult([release(2, "v2", [asset(1, 1)]), release(1, "v1", [asset(2, 50)])]), 1)
+	key = repoKey("Owner/alpha")
+	view2 = store2.buildView()
+	assert [r.name for r in rowsModule.buildRows(view2, "latest", False, "repo", (key,), "mostFirst")] == ["v2", "v1"]
+
+
+def test_removedRepositoryIsNotRevivedByALateResult():
+	store = makeStore()
+	store.setRepos(["owner/beta-for-nvda"])
+	assert store.applyResult("Owner/alpha", okResult(v1()), 1) is False
+	assert not store.hasAnyData()

@@ -16,11 +16,10 @@ import queueHandler
 import scriptHandler
 import tones
 import ui
-import wx
 from logHandler import log
 
 from . import settings
-from .dialogs import GithubStatMonitorSettingsPanel, ResultsDialog, errorText, manageRepositories
+from .dialogs import GithubStatMonitorSettingsPanel, ResultsDialog, errorText
 from .monitor import Monitor
 from .rows import buildRows, shownName
 from .store import Store
@@ -73,6 +72,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 			log.warning("GithubStatMonitor: could not read the stored data: %r" % (self.store.loadError,))
 		settings.runtime.store = self.store
 		settings.runtime.onChanged = self._applySettings
+		settings.runtime.openWindow = self._openWindowFromSettings
 		self.monitor = Monitor(
 			self.store, lambda: self._intervalSeconds, self._onCycleDone, onError=self._onMonitorError,
 		)
@@ -101,6 +101,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 				ResultsDialog.instance = None
 		settings.runtime.store = None
 		settings.runtime.onChanged = None
+		settings.runtime.openWindow = None
 		try:
 			self.store.save()
 		except OSError:
@@ -127,25 +128,13 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 
 	@scriptHandler.script(
 		# Translators: Description of a command in the Input Gestures dialog.
-		description=_("Shows the stored download counts"),
+		description=_(
+			"Shows the stored download counts. Press twice quickly to open the window "
+			"with every repository, also when nothing changed"
+		),
 	)
 	def script_showResults(self, gesture):
-		self._showResults(forceAll=False)
-
-	@scriptHandler.script(
-		# Translators: Description of a command in the Input Gestures dialog.
-		description=_("Shows the stored download counts of all repositories, even when only changed ones are listed"),
-	)
-	def script_showAllResults(self, gesture):
-		self._showResults(forceAll=True)
-
-	@scriptHandler.script(
-		# Translators: Description of a command in the Input Gestures dialog.
-		description=_("Opens the list of repositories to add, rename, reorder and remove them"),
-	)
-	def script_manageRepositories(self, gesture):
-		# A modal dialog must not be opened from the gesture's own call stack.
-		wx.CallAfter(manageRepositories, gui.mainFrame, True)
+		self._showResults(force=scriptHandler.getLastScriptRepeatCount() >= 1)
 
 	# Manual check
 
@@ -199,7 +188,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 			if onDone is not None and onDone(result):
 				return
 			if openAfter and self.store.hasAnyData():
-				self._showResults(forceAll=False)
+				self._showResults()
 				return
 			ui.message(self._manualSummary(result))
 		elif result.changed:
@@ -251,38 +240,63 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 
 	# Results
 
-	def _showResults(self, forceAll):
-		if not self.store.repos:
-			self._sayNoRepositories()
-			return
+	def _showResults(self, force=False):
+		"""Open the window. With force it lists every repository and opens even when nothing changed."""
 		dialog = ResultsDialog.instance
 		if dialog is not None:
 			dialog.Raise()
 			dialog.list.SetFocus()
 			return
-		if not self.store.hasAnyData():
+		if self.store.repos and not self.store.hasAnyData():
 			# Nothing to show yet: fetch first, then open the window when the check is done.
 			self._startManualCheck(openAfter=True)
 			return
 		mode = settings.get("mode")
-		onlyChanged = settings.get("listed") == "changed" and not forceAll
 		style = settings.get("nameFormat")
-		view = self.store.buildView()
-		if not buildRows(view, mode, onlyChanged, style, set()):
+		# Without repositories the window is where they are added.
+		onlyChanged = settings.get("listed") == "changed" and not force and bool(self.store.repos)
+		if onlyChanged and not buildRows(self.store.buildView(), mode, True, style):
 			# Translators: Spoken when the results window is requested but no repository changed since it
 			# was last viewed.
 			ui.message(_("No changes since last viewed"))
 			return
-		onSeen = self._markSeen if settings.get("markSeenOnClose") else None
 		gui.mainFrame.prePopup()
 		try:
-			dialog = ResultsDialog(gui.mainFrame, self, view, mode, onlyChanged, style, onSeen)
+			dialog = self._makeWindow(gui.mainFrame, onlyChanged, False)
 			ResultsDialog.instance = dialog
 			dialog.Show()
 		except Exception:
 			ResultsDialog.instance = None
 			gui.mainFrame.postPopup()
 			raise
+
+	def _makeWindow(self, parent, onlyChanged, modal):
+		onSeen = self._markSeen if settings.get("markSeenOnClose") else None
+		return ResultsDialog(
+			parent, self, self.store.buildView(), settings.get("mode"), onlyChanged,
+			settings.get("nameFormat"), settings.get("showChange"), settings.get("sort"), onSeen, modal,
+		)
+
+	def _openWindowFromSettings(self, parent):
+		"""The settings panel opens the same window. It is modal, as the settings dialog is."""
+		if ResultsDialog.instance is not None:
+			ResultsDialog.instance.Raise()
+			return
+		dialog = self._makeWindow(parent, False, True)
+		ResultsDialog.instance = dialog
+		try:
+			dialog.ShowModal()
+		finally:
+			ResultsDialog.instance = None
+			dialog.Destroy()
+
+	def repositoriesChanged(self):
+		"""Used by the results window after it added, renamed, removed or moved a repository."""
+		try:
+			self.store.save()
+		except OSError:
+			log.warning("GithubStatMonitor: could not save the repository list", exc_info=True)
+		self.monitor.reschedule()
 
 	def _markSeen(self, snapshots):
 		self.store.markSeen(snapshots)

@@ -41,17 +41,20 @@ class Row:
 	"""
 
 	__slots__ = (
-		"kind", "key", "repo", "name", "prerelease", "count", "errorKind", "errorDetail", "path",
+		"kind", "key", "repo", "name", "prerelease", "count", "delta", "isNew", "errorKind",
+		"errorDetail", "path",
 	)
 
-	def __init__(self, kind, key, repo, name, prerelease=False, count=None, errorKind=None,
-			errorDetail="", path=None):
+	def __init__(self, kind, key, repo, name, prerelease=False, count=None, delta=0, isNew=False,
+			errorKind=None, errorDetail="", path=None):
 		self.kind = kind
 		self.key = key
 		self.repo = repo
 		self.name = name
 		self.prerelease = prerelease
 		self.count = count
+		self.delta = delta
+		self.isNew = isNew
 		self.errorKind = errorKind
 		self.errorDetail = errorDetail
 		self.path = path
@@ -84,35 +87,40 @@ def levelInfo(view, path, nameStyle):
 	return {"name": name, "tag": release.tag, "total": release.count}
 
 
-def buildRows(view, mode, onlyChanged, nameStyle, path=()):
+def buildRows(view, mode, onlyChanged, nameStyle, path=(), sort="manual"):
 	"""Flat list of the rows of one level.
 
 	mode is "latest" or "total". At the top, with onlyChanged, repositories that have data but did not
 	change since they were last viewed are left out; repositories without data always stay, so a failure
-	is visible. A path that is not valid any more gives the top level.
+	is visible. A path that is not valid any more gives the top level. sort is "manual", "mostFirst" or
+	"leastFirst" and orders the repositories by their downloads.
 	"""
 	resolved = resolve(view, path)
 	if resolved is None:
 		resolved = (None, None)
 	repo, release = resolved
 	if repo is None:
-		return _repoRows(view, mode, onlyChanged, nameStyle)
+		return _repoRows(view, mode, onlyChanged, nameStyle, sort)
 	rowKey = repoKey(repo.name)
 	if release is None:
 		return [
 			Row(
 				"release", releaseKey(rowKey, item.id), repo.name, item.tag, prerelease=item.prerelease,
-				count=item.count, path=(rowKey, item.id) if item.assets else None,
+				count=item.count, delta=item.delta, isNew=item.isNew,
+				path=(rowKey, item.id) if item.assets else None,
 			)
 			for item in repo.releases
 		]
 	return [
-		Row("asset", "%s#%d" % (releaseKey(rowKey, release.id), asset.id), repo.name, asset.name, count=asset.count)
+		Row(
+			"asset", "%s#%d" % (releaseKey(rowKey, release.id), asset.id), repo.name, asset.name,
+			count=asset.count, delta=asset.delta,
+		)
 		for asset in release.assets
 	]
 
 
-def _repoRows(view, mode, onlyChanged, nameStyle):
+def _repoRows(view, mode, onlyChanged, nameStyle, sort="manual"):
 	rows = []
 	for repo in view.views:
 		if onlyChanged and repo.hasData and not repo.changed(mode):
@@ -128,9 +136,18 @@ def _repoRows(view, mode, onlyChanged, nameStyle):
 			continue
 		if mode == "latest":
 			count = repo.latest.count if repo.latest else None
+			delta = repo.latest.delta if repo.latest else 0
+			isNew = bool(repo.latest and repo.latest.isNew)
 		else:
 			count = repo.total if repo.releases else None
+			delta = repo.totalDelta
+			isNew = False
 		rows.append(Row(
-			"repo", rowKey, repo.name, name, count=count, path=(rowKey,) if repo.releases else None,
+			"repo", rowKey, repo.name, name, count=count, delta=delta, isNew=isNew,
+			path=(rowKey,) if repo.releases else None,
 		))
+	if sort in ("mostFirst", "leastFirst"):
+		# Stable, so repositories with the same count keep their order. Those without a count come last.
+		sign = -1 if sort == "mostFirst" else 1
+		rows.sort(key=lambda row: (1, 0) if row.count is None else (0, sign * row.count))
 	return rows

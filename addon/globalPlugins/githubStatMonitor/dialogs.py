@@ -1,5 +1,5 @@
 # -*- coding: UTF-8 -*-
-# GitHub Stat Monitor: results window, repository manager and settings panel.
+# GitHub Stat Monitor: the statistics window (results and repository management) and the settings panel.
 
 import functools
 import time
@@ -17,6 +17,7 @@ from logHandler import log
 from . import settings
 from .client import parseRepo
 from .rows import buildRows, keyOfPath, levelInfo
+from .store import repoKey
 
 addonHandler.initTranslation()
 
@@ -66,6 +67,16 @@ def errorText(kind, detail=""):
 	return _("Error {code}").format(code=detail or "?")
 
 
+def deltaText(delta, isNew):
+	"""The change since last viewed, to put after the downloads: "(+3)", "(New)" or "" when there is none."""
+	if isNew:
+		# Translators: Added after the downloads of a release that appeared since the results were last viewed.
+		return _("(New)")
+	if delta > 0:
+		return "(+%d)" % delta
+	return ""
+
+
 def formatAge(seconds):
 	if seconds < 60:
 		# Translators: How long ago the last check was, when it was less than a minute ago.
@@ -93,22 +104,20 @@ def rateText(rate, now):
 	"""Status bar text about the GitHub requests, from the state seen in the last response."""
 	if not rate:
 		# Translators: Status bar of the results window, before any request to GitHub was made.
-		return _("GitHub requests: not known yet")
+		return _("Requests: not known yet")
 	limit = rate.get("limit") or DEFAULT_RATE_LIMIT
 	if now >= rate["reset"]:
 		# Translators: Status bar of the results window when GitHub's request counter has been reset since
 		# the last request. {limit} is the number of requests allowed per hour.
-		return _("GitHub requests: {limit} available, the count has been reset").format(limit=limit)
-	remaining = max(0, rate["remaining"])
-	# Translators: Status bar of the results window. {used} requests of {limit} allowed per hour were used,
-	# {remaining} are left, and the count resets in {wait}, such as "12 min".
-	return _("GitHub requests: {used} of {limit} used, {remaining} left, resets in {wait}").format(
-		used=max(0, limit - remaining), limit=limit, remaining=remaining,
-		wait=formatWait(rate["reset"] - now),
+		return _("0 of {limit} used").format(limit=limit)
+	# Translators: Status bar of the results window. {used} requests of the {limit} allowed per hour were
+	# used, and the count resets in {wait}, such as "12 min".
+	return _("{used} of {limit} used, resets in {wait}").format(
+		used=max(0, limit - max(0, rate["remaining"])), limit=limit, wait=formatWait(rate["reset"] - now),
 	)
 
 
-def formatRow(row):
+def formatRow(row, showChange=False):
 	"""The two cells (name, downloads) of a row."""
 	name = row.name
 	if row.kind == "release" and row.prerelease:
@@ -124,19 +133,40 @@ def formatRow(row):
 		downloads = _("No releases")
 	else:
 		downloads = str(row.count)
+		change = deltaText(row.delta, row.isNew) if showChange else ""
+		if change:
+			downloads += " " + change
 	return (_clip(name), _clip(downloads))
 
 
-def levelTitle(view, path, nameStyle):
+def levelTitle(view, path, nameStyle, onlyChanged=False, hasRows=True):
 	"""Title of the results window for the level that path leads to."""
 	info = levelInfo(view, path, nameStyle)
 	if info is None:
+		if not view.views:
+			# Translators: Title of the results window when no repository was added.
+			return _("GitHub Stat Monitor, no repositories")
+		if not onlyChanged:
+			# Translators: Part of the title of the results window: every repository is listed.
+			listed = _("all repositories")
+		elif hasRows:
+			# Translators: Part of the title of the results window: only the repositories that changed since
+			# they were last viewed are listed.
+			listed = _("changed only")
+		else:
+			# Translators: Part of the title of the results window: nothing changed since last viewed, so
+			# nothing is listed.
+			listed = _("no changes")
 		if view.lastCheck:
-			age = formatAge(max(0, time.time() - view.lastCheck))
-			# Translators: Title of the results window. {age} says how long ago the data was fetched.
-			return _("GitHub Stat Monitor, checked {age}").format(age=age)
-		# Translators: Title of the results window when nothing was fetched yet.
-		return _("GitHub Stat Monitor, not checked yet")
+			# Translators: Part of the title of the results window. {age} says how long ago the data was
+			# fetched, such as "5 min ago".
+			checked = _("checked {age}").format(age=formatAge(max(0, time.time() - view.lastCheck)))
+		else:
+			# Translators: Part of the title of the results window when nothing was fetched yet.
+			checked = _("not checked yet")
+		# Translators: Title of the results window. {listed} says which repositories are listed and
+		# {checked} says when the data was fetched.
+		return _("GitHub Stat Monitor, {listed}, {checked}").format(listed=listed, checked=checked)
 	if info["tag"] is None:
 		# Translators: Title of the results window inside a repository. {name} is the repository,
 		# {total} is the number of downloads of all its releases.
@@ -170,23 +200,31 @@ class _VirtualList(wx.ListCtrl):
 
 
 class ResultsDialog(wx.Dialog):
-	"""The results window: one list that works like folders, repositories, then releases, then files."""
+	"""The statistics window.
+
+	One list that works like folders: repositories, then the releases of one, then its files. At the top
+	level the repositories can also be added, renamed, removed and reordered.
+	"""
 
 	instance = None
 
-	def __init__(self, parent, host, view, mode, onlyChanged, nameStyle, markSeen):
+	def __init__(self, parent, host, view, mode, onlyChanged, nameStyle, showChange, sort, markSeen,
+			modal=False):
 		super().__init__(parent, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
 		self._closing = False
+		self._modal = modal
 		self._host = host
 		self._view = view
 		self._mode = mode
 		self._onlyChanged = onlyChanged
 		self._nameStyle = nameStyle
+		self._showChange = showChange
+		self._sort = sort
 		self._markSeen = markSeen
 		self._path = ()
 		self._cache = {}
-		self.rows = buildRows(view, mode, onlyChanged, nameStyle, self._path)
-		self.SetTitle(levelTitle(view, self._path, nameStyle))
+		self.rows = self._buildRows()
+		self.SetTitle(self._title())
 
 		mainSizer = wx.BoxSizer(wx.VERTICAL)
 		self.label = wx.StaticText(self, label=levelLabel(self._path))
@@ -203,21 +241,31 @@ class ResultsDialog(wx.Dialog):
 		mainSizer.Add(self.list, proportion=1, flag=wx.EXPAND | wx.ALL, border=8)
 
 		buttons = wx.BoxSizer(wx.HORIZONTAL)
+		# Translators: Button in the results window that adds a repository.
+		self.addButton = wx.Button(self, label=_("A&dd..."))
 		# Translators: Button in the results window that fetches again the repository of the focused row.
 		self.refreshButton = wx.Button(self, label=_("&Refresh repository"))
 		# Translators: Button in the results window that fetches again every repository.
 		self.refreshAllButton = wx.Button(self, label=_("Refresh &all"))
+		# The label of this button says what it does now; see _updateControls.
+		self.toggleButton = wx.Button(self)
+		# Translators: Button in the results window that opens a menu to choose the order of the repositories.
+		self.sortButton = wx.Button(self, label=_("Sor&t..."))
 		# Translators: Button in the results window that copies the visible rows as text.
 		self.copyButton = wx.Button(self, label=_("&Copy"))
 		# Translators: Button in the results window that closes it.
 		self.closeButton = wx.Button(self, id=wx.ID_CLOSE, label=_("C&lose"))
-		for button in (self.refreshButton, self.refreshAllButton, self.copyButton):
+		for button in (
+			self.addButton, self.refreshButton, self.refreshAllButton, self.toggleButton, self.sortButton,
+			self.copyButton,
+		):
 			buttons.Add(button, flag=wx.RIGHT, border=8)
 		buttons.Add(self.closeButton)
 		mainSizer.Add(buttons, flag=wx.ALIGN_RIGHT | wx.ALL, border=8)
 		self.statusBar = wx.StatusBar(self)
 		self.statusBar.SetFieldsCount(1)
 		mainSizer.Add(self.statusBar, flag=wx.EXPAND)
+		self._updateControls()
 		self.SetSizerAndFit(mainSizer)
 		self.SetEscapeId(wx.ID_CLOSE)
 		self._updateStatus()
@@ -225,22 +273,41 @@ class ResultsDialog(wx.Dialog):
 		self.list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self.onActivated)
 		self.list.Bind(wx.EVT_KEY_DOWN, self.onKeyDown)
 		self.Bind(wx.EVT_CHAR_HOOK, self.onCharHook)
+		self.addButton.Bind(wx.EVT_BUTTON, lambda evt: self._add())
 		self.refreshButton.Bind(wx.EVT_BUTTON, lambda evt: self._refreshFocused())
-		self.refreshAllButton.Bind(wx.EVT_BUTTON, lambda evt: self._refresh(None))
+		self.refreshAllButton.Bind(wx.EVT_BUTTON, lambda evt: self._refreshAll())
+		self.toggleButton.Bind(wx.EVT_BUTTON, lambda evt: self._toggleListed())
+		self.sortButton.Bind(wx.EVT_BUTTON, self.onSort)
 		self.copyButton.Bind(wx.EVT_BUTTON, self.onCopy)
 		self.closeButton.Bind(wx.EVT_BUTTON, lambda evt: self.Close())
 		self.Bind(wx.EVT_CLOSE, self.onClose)
 
+		# Focus is given once, before the window is shown, in the same order as the repository dialogs of
+		# NVDA do it. Giving it again after the window is shown makes NVDA read the first row twice.
 		self.list.SetItemCount(len(self.rows))
-		wx.CallAfter(self._initialFocus)
+		if self.rows:
+			self._focusRow(0, clear=True)
+			self.list.SetFocus()
+		else:
+			self._focusEmpty()
 
 	# Data for the list
+
+	def _buildRows(self):
+		return buildRows(
+			self._view, self._mode, self._onlyChanged, self._nameStyle, self._path, self._sort,
+		)
+
+	def _title(self):
+		return levelTitle(
+			self._view, self._path, self._nameStyle, self._onlyChanged, bool(getattr(self, "rows", True)),
+		)
 
 	def getCellText(self, item, column):
 		try:
 			cells = self._cache.get(item)
 			if cells is None:
-				cells = self._cache[item] = formatRow(self.rows[item])
+				cells = self._cache[item] = formatRow(self.rows[item], self._showChange)
 			return cells[column]
 		except (IndexError, KeyError):
 			return ""
@@ -251,18 +318,19 @@ class ResultsDialog(wx.Dialog):
 
 	def _render(self, focusKey=None):
 		"""Show the rows of the current level again, focusing the row with focusKey, else the first."""
-		self.rows = buildRows(self._view, self._mode, self._onlyChanged, self._nameStyle, self._path)
+		self.rows = self._buildRows()
 		if self._path and levelInfo(self._view, self._path, self._nameStyle) is None:
 			# What this level showed does not exist any more.
 			self._path = ()
-			self.rows = buildRows(self._view, self._mode, self._onlyChanged, self._nameStyle, self._path)
+			self.rows = self._buildRows()
 		self._cache.clear()
-		self.SetTitle(levelTitle(self._view, self._path, self._nameStyle))
+		self.SetTitle(self._title())
 		self.label.SetLabel(levelLabel(self._path))
+		self._updateControls()
 		self.list.SetItemCount(len(self.rows))
 		if not self.rows:
-			# An emptied list cannot hold focus for NVDA, so move it to a button.
-			self.closeButton.SetFocus()
+			self._focusEmpty()
+			ui.message(self.GetTitle())
 			return
 		self.list.RefreshItems(0, len(self.rows) - 1)
 		index = 0
@@ -272,17 +340,40 @@ class ResultsDialog(wx.Dialog):
 				break
 		self._focusRow(index)
 
-	def _focusRow(self, index):
-		self.list.SetItemState(-1, 0, wx.LIST_STATE_SELECTED | wx.LIST_STATE_FOCUSED)
+	def _focusRow(self, index, clear=False):
+		if clear:
+			self.list.SetItemState(-1, 0, wx.LIST_STATE_SELECTED | wx.LIST_STATE_FOCUSED)
+		# The list has a single selection, so selecting a row deselects the previous one.
 		self.list.Select(index)
 		self.list.Focus(index)
 		self.list.EnsureVisible(index)
 
-	@_ignoreDeleted
-	def _initialFocus(self):
-		self.list.SetFocus()
-		if self.rows:
-			self._focusRow(0)
+	def _focusEmpty(self):
+		"""An emptied list cannot hold focus for NVDA, so move it to a button that can be used."""
+		if self._path:
+			self.closeButton.SetFocus()
+		elif self._onlyChanged and self._view.views:
+			self.toggleButton.SetFocus()
+		else:
+			self.addButton.SetFocus()
+
+	def _setUsable(self, button, usable):
+		"""Show and enable together, or hide and disable together."""
+		button.Enable(usable)
+		button.Show(usable)
+
+	def _updateControls(self):
+		atTop = not self._path
+		for button in (self.addButton, self.refreshAllButton, self.toggleButton, self.sortButton):
+			self._setUsable(button, atTop)
+		self.refreshButton.Enable(bool(self.rows))
+		if self._onlyChanged:
+			# Translators: Button in the results window that lists every repository, not only the changed ones.
+			self.toggleButton.SetLabel(_("&Show all repositories"))
+		else:
+			# Translators: Button in the results window that lists only the repositories that changed.
+			self.toggleButton.SetLabel(_("&Show only changed"))
+		self.Layout()
 
 	def _updateStatus(self):
 		self.statusBar.SetStatusText(rateText(self._view.rate, time.time()), 0)
@@ -293,7 +384,10 @@ class ResultsDialog(wx.Dialog):
 		self._path = path
 		self._render(focusKey)
 		# The title is the new place. NVDA does not say a changed title by itself.
-		ui.message(levelTitle(self._view, self._path, self._nameStyle) if self._path else levelLabel(self._path).rstrip(":"))
+		if self._path:
+			ui.message(self.GetTitle())
+		else:
+			ui.message(levelLabel(self._path).rstrip(":"))
 
 	def _open(self, row):
 		if row is not None and row.path is not None:
@@ -310,8 +404,20 @@ class ResultsDialog(wx.Dialog):
 
 	def onKeyDown(self, evt):
 		key = evt.GetKeyCode()
+		if evt.ControlDown() and not evt.AltDown() and not evt.ShiftDown() and key in (wx.WXK_UP, wx.WXK_DOWN):
+			if not self._path:
+				self._move(-1 if key == wx.WXK_UP else 1)
+				return
+			evt.Skip()
+			return
 		if evt.HasModifiers():
 			evt.Skip()
+			return
+		if key == wx.WXK_F2 and not self._path:
+			self._rename()
+			return
+		if key == wx.WXK_DELETE and not self._path:
+			self._remove()
 			return
 		if key == wx.WXK_RIGHT:
 			row = self._focusedRow()
@@ -326,10 +432,10 @@ class ResultsDialog(wx.Dialog):
 
 	def onCharHook(self, evt):
 		if evt.GetKeyCode() == wx.WXK_F5 and not evt.AltDown() and not evt.ShiftDown():
-			if evt.ControlDown():
-				self._refresh(None)
-			else:
+			if not evt.ControlDown():
 				self._refreshFocused()
+			elif not self._path:
+				self._refreshAll()
 			return
 		evt.Skip()
 
@@ -339,6 +445,10 @@ class ResultsDialog(wx.Dialog):
 		row = self._focusedRow()
 		if row is not None:
 			self._refresh([row.repo])
+
+	def _refreshAll(self):
+		if not self._path:
+			self._refresh(None)
 
 	def _refresh(self, names):
 		"""Fetch names again (every repository when None). The answer arrives in _onRefreshed."""
@@ -354,12 +464,158 @@ class ResultsDialog(wx.Dialog):
 		ui.message(self._host.problemText(result) or _("Refreshed"))
 		return True
 
+	# Which repositories are listed, and in which order
+
+	def _toggleListed(self):
+		if self._path:
+			return
+		focused = self._focusedRow()
+		self._onlyChanged = not self._onlyChanged
+		self._render(focused.key if focused is not None else None)
+		ui.message(self.GetTitle())
+
+	def onSort(self, evt):
+		if self._path:
+			return
+		menu = wx.Menu()
+		choices = {}
+		for key, label in settings.SORT_CHOICES:
+			item = menu.AppendRadioItem(wx.ID_ANY, label)
+			item.Check(key == self._sort)
+			choices[item.GetId()] = (key, label)
+			self.Bind(wx.EVT_MENU, self._onSortChosen(choices), id=item.GetId())
+		position = self.sortButton.GetPosition()
+		self.PopupMenu(menu, wx.Point(position.x, position.y + self.sortButton.GetSize().height))
+		menu.Destroy()
+
+	def _onSortChosen(self, choices):
+		def handler(evt):
+			key, label = choices[evt.GetId()]
+			self.setSort(key, label)
+		return handler
+
+	def setSort(self, key, label):
+		focused = self._focusedRow()
+		self._sort = key
+		self._render(focused.key if focused is not None else None)
+		ui.message(label)
+
+	# Managing the repositories (top level only)
+
+	def _changeEntries(self, entries, focusKey):
+		store = self._host.store
+		store.setEntries(entries)
+		self._host.repositoriesChanged()
+		self._view = store.buildView()
+		self._render(focusKey)
+		self._updateStatus()
+
+	def _entryIndex(self, entries, repo):
+		for index, (name, alias) in enumerate(entries):
+			if name.lower() == repo.lower():
+				return index
+		return -1
+
+	def _ask(self, title, prompt, value=""):
+		dialog = wx.TextEntryDialog(self, prompt, title, value)
+		try:
+			if dialog.ShowModal() != wx.ID_OK:
+				return None
+			return dialog.GetValue()
+		finally:
+			dialog.Destroy()
+
+	def _add(self):
+		if self._path:
+			return
+		while True:
+			text = self._ask(
+				# Translators: Title of the dialog that asks for a repository.
+				_("Add repository"),
+				# Translators: Prompt in the dialog that asks for a repository.
+				_("Enter the repository as owner/name, or paste its GitHub address:"),
+			)
+			if text is None:
+				return
+			repo = parseRepo(text)
+			if repo is None:
+				wx.MessageBox(
+					# Translators: Error shown when the entered repository is not in a valid form.
+					_("This is not a valid repository. Use the form owner/name."),
+					# Translators: Title of an error message.
+					_("Error"), wx.OK | wx.ICON_ERROR, self,
+				)
+				continue
+			entries = list(self._host.store.entries)
+			if self._entryIndex(entries, repo) >= 0:
+				# Translators: Error shown when the repository is already in the list.
+				wx.MessageBox(_("This repository is already in the list."), _("Error"), wx.OK | wx.ICON_ERROR, self)
+				continue
+			entries.append((repo, ""))
+			self._changeEntries(entries, repoKey(repo))
+			return
+
+	def _rename(self):
+		row = self._focusedRow()
+		if row is None or self._path:
+			return
+		store = self._host.store
+		# Translators: Prompt in the dialog that asks for the name shown for a repository. {repo} is the
+		# repository, such as owner/name.
+		prompt = _("Name to show for {repo}. Leave it empty to use the repository name format:").format(repo=row.repo)
+		# Translators: Title of the dialog that asks for the name shown for a repository.
+		text = self._ask(_("Rename"), prompt, store.aliasOf(row.repo))
+		if text is None:
+			return
+		entries = [
+			(name, text.strip() if name.lower() == row.repo.lower() else alias)
+			for name, alias in store.entries
+		]
+		self._changeEntries(entries, row.key)
+
+	def _remove(self):
+		row = self._focusedRow()
+		if row is None or self._path:
+			return
+		answer = wx.MessageBox(
+			# Translators: Question asked before a repository is removed from the list. {repo} is the repository.
+			_("Remove {repo} from the list?").format(repo=row.repo),
+			# Translators: Title of the question asked before a repository is removed from the list.
+			_("Remove repository"), wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION, self,
+		)
+		if answer != wx.YES:
+			return
+		index = self.rows.index(row)
+		neighbour = self.rows[index + 1] if index + 1 < len(self.rows) else (self.rows[index - 1] if index else None)
+		entries = [(name, alias) for name, alias in self._host.store.entries if name.lower() != row.repo.lower()]
+		self._changeEntries(entries, neighbour.key if neighbour is not None else None)
+
+	def _move(self, step):
+		row = self._focusedRow()
+		if row is None:
+			return
+		if self._onlyChanged:
+			# Translators: Spoken when the user tries to move a repository while only changed ones are listed.
+			ui.message(_("Show all repositories to change the order"))
+			return
+		if self._sort != "manual":
+			# Translators: Spoken when the user tries to move a repository while the list is sorted by downloads.
+			ui.message(_("Choose the order as arranged in the list to move repositories"))
+			return
+		entries = list(self._host.store.entries)
+		index = self._entryIndex(entries, row.repo)
+		target = index + step
+		if index < 0 or not 0 <= target < len(entries):
+			return
+		entries[index], entries[target] = entries[target], entries[index]
+		self._changeEntries(entries, row.key)
+
 	# Buttons and closing
 
 	def onCopy(self, evt):
 		lines = [self.GetTitle()]
 		for row in self.rows:
-			lines.append("\t".join(formatRow(row)).rstrip())
+			lines.append("\t".join(formatRow(row, self._showChange)).rstrip())
 		if api.copyToClip("\n".join(lines)):
 			# Translators: Spoken after the rows of the results list were copied to the clipboard.
 			ui.message(_("Copied"))
@@ -374,222 +630,11 @@ class ResultsDialog(wx.Dialog):
 		except Exception:
 			log.error("GithubStatMonitor: could not mark results as seen", exc_info=True)
 		ResultsDialog.instance = None
+		if self._modal:
+			self.EndModal(wx.ID_CLOSE)
+			return
 		gui.mainFrame.postPopup()
 		self.Destroy()
-
-
-class RepoManagerDialog(wx.Dialog):
-	"""Add, edit, rename, reorder and remove repositories. The caller applies the result when accepted."""
-
-	active = None
-
-	def __init__(self, parent, entries):
-		# Translators: Title of the dialog that manages the list of repositories.
-		super().__init__(parent, title=_("Manage repositories"))
-		self._entries = [[name, alias] for name, alias in entries]
-
-		mainSizer = wx.BoxSizer(wx.VERTICAL)
-		# Translators: Label of the list of repositories in the manage repositories dialog.
-		label = wx.StaticText(self, label=_("Repositories (Ctrl+Up and Ctrl+Down change the order):"))
-		mainSizer.Add(label, flag=wx.LEFT | wx.RIGHT | wx.TOP, border=8)
-		self.list = _VirtualList(
-			self, self,
-			style=wx.LC_REPORT | wx.LC_VIRTUAL | wx.LC_SINGLE_SEL,
-			size=self.FromDIP(wx.Size(520, 240)),
-		)
-		# Translators: Column header of the list in the manage repositories dialog.
-		self.list.InsertColumn(0, _("Repository"), width=self.FromDIP(300))
-		# Translators: Column header of the list in the manage repositories dialog: the name shown instead
-		# of the repository name, empty when there is none.
-		self.list.InsertColumn(1, _("Name shown"), width=self.FromDIP(180))
-		mainSizer.Add(self.list, proportion=1, flag=wx.EXPAND | wx.ALL, border=8)
-
-		buttons = wx.BoxSizer(wx.HORIZONTAL)
-		# Translators: Button in the manage repositories dialog.
-		self.addButton = wx.Button(self, label=_("&Add..."))
-		# Translators: Button in the manage repositories dialog.
-		self.editButton = wx.Button(self, label=_("&Edit..."))
-		# Translators: Button in the manage repositories dialog that changes the name shown for a repository.
-		self.renameButton = wx.Button(self, label=_("Re&name..."))
-		# Translators: Button in the manage repositories dialog.
-		self.removeButton = wx.Button(self, label=_("&Remove"))
-		for button in (self.addButton, self.editButton, self.renameButton, self.removeButton):
-			buttons.Add(button, flag=wx.RIGHT, border=8)
-		mainSizer.Add(buttons, flag=wx.LEFT | wx.RIGHT, border=8)
-		mainSizer.Add(self.CreateButtonSizer(wx.OK | wx.CANCEL), flag=wx.EXPAND | wx.ALL, border=8)
-		self.SetSizerAndFit(mainSizer)
-
-		self.addButton.Bind(wx.EVT_BUTTON, self.onAdd)
-		self.editButton.Bind(wx.EVT_BUTTON, self.onEdit)
-		self.renameButton.Bind(wx.EVT_BUTTON, self.onRename)
-		self.removeButton.Bind(wx.EVT_BUTTON, self.onRemove)
-		self.list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self.onEdit)
-		self.list.Bind(wx.EVT_KEY_DOWN, self.onKeyDown)
-
-		self._refresh(0 if self._entries else None)
-		if self._entries:
-			self.list.SetFocus()
-		else:
-			self.addButton.SetFocus()
-
-	def getCellText(self, item, column):
-		try:
-			return self._entries[item][column]
-		except IndexError:
-			return ""
-
-	def getEntries(self):
-		return [(name, alias) for name, alias in self._entries]
-
-	def _refresh(self, select=None):
-		self.list.SetItemCount(len(self._entries))
-		if self._entries:
-			self.list.RefreshItems(0, len(self._entries) - 1)
-		has = bool(self._entries)
-		for button in (self.editButton, self.renameButton, self.removeButton):
-			button.Enable(has)
-		self.list.SetItemState(-1, 0, wx.LIST_STATE_SELECTED | wx.LIST_STATE_FOCUSED)
-		if select is not None and has:
-			select = max(0, min(select, len(self._entries) - 1))
-			self.list.Select(select)
-			self.list.Focus(select)
-			self.list.EnsureVisible(select)
-
-	def _selected(self):
-		index = self.list.GetFirstSelected()
-		return index if 0 <= index < len(self._entries) else -1
-
-	def _ask(self, value=""):
-		"""Ask for a repository until a valid one is entered. Returns None if cancelled."""
-		# Translators: Prompt in the dialog that asks for a repository.
-		prompt = _("Enter the repository as owner/name, or paste its GitHub address:")
-		# Translators: Title of the dialog that asks for a repository.
-		dialog = wx.TextEntryDialog(self, prompt, _("Repository"), value)
-		try:
-			while dialog.ShowModal() == wx.ID_OK:
-				repo = parseRepo(dialog.GetValue())
-				if repo is None:
-					wx.MessageBox(
-						# Translators: Error shown when the entered repository is not in a valid form.
-						_("This is not a valid repository. Use the form owner/name."),
-						# Translators: Title of an error message.
-						_("Error"), wx.OK | wx.ICON_ERROR, self,
-					)
-					continue
-				return repo
-			return None
-		finally:
-			dialog.Destroy()
-
-	def _isDuplicate(self, repo, ignoreIndex=None):
-		return any(
-			index != ignoreIndex and entry[0].lower() == repo.lower()
-			for index, entry in enumerate(self._entries)
-		)
-
-	def onAdd(self, evt):
-		repo = self._ask()
-		if repo is None:
-			return
-		if self._isDuplicate(repo):
-			# Translators: Error shown when the repository is already in the list.
-			wx.MessageBox(_("This repository is already in the list."), _("Error"), wx.OK | wx.ICON_ERROR, self)
-			return
-		self._entries.append([repo, ""])
-		self._refresh(len(self._entries) - 1)
-		self.list.SetFocus()
-
-	def onEdit(self, evt):
-		index = self._selected()
-		if index < 0:
-			return
-		repo = self._ask(self._entries[index][0])
-		if repo is None:
-			return
-		if self._isDuplicate(repo, ignoreIndex=index):
-			# Translators: Error shown when the repository is already in the list.
-			wx.MessageBox(_("This repository is already in the list."), _("Error"), wx.OK | wx.ICON_ERROR, self)
-			return
-		self._entries[index][0] = repo
-		self._refresh(index)
-		self.list.SetFocus()
-
-	def onRename(self, evt):
-		index = self._selected()
-		if index < 0:
-			return
-		name, alias = self._entries[index]
-		# Translators: Prompt in the dialog that asks for the name shown for a repository. {repo} is the
-		# repository, such as owner/name.
-		prompt = _("Name to show for {repo}. Leave it empty to use the repository name format:").format(repo=name)
-		# Translators: Title of the dialog that asks for the name shown for a repository.
-		dialog = wx.TextEntryDialog(self, prompt, _("Rename"), alias)
-		try:
-			if dialog.ShowModal() != wx.ID_OK:
-				return
-			self._entries[index][1] = dialog.GetValue().strip()
-		finally:
-			dialog.Destroy()
-		self._refresh(index)
-		self.list.SetFocus()
-
-	def onRemove(self, evt):
-		index = self._selected()
-		if index < 0:
-			return
-		del self._entries[index]
-		self._refresh(index)
-		if self._entries:
-			self.list.SetFocus()
-		else:
-			# An emptied list cannot hold focus for NVDA, so move it to a button that is still enabled.
-			self.addButton.SetFocus()
-
-	def onKeyDown(self, evt):
-		key = evt.GetKeyCode()
-		if evt.ControlDown() and not evt.AltDown() and not evt.ShiftDown() and key in (wx.WXK_UP, wx.WXK_DOWN):
-			self._move(-1 if key == wx.WXK_UP else 1)
-			return
-		evt.Skip()
-
-	def _move(self, step):
-		index = self._selected()
-		target = index + step
-		if index < 0 or not 0 <= target < len(self._entries):
-			return
-		self._entries[index], self._entries[target] = self._entries[target], self._entries[index]
-		self._refresh(target)
-
-
-def manageRepositories(parent, popup):
-	"""Open the repository manager and apply what the user accepts.
-
-	popup is True when it is opened from a gesture, which needs prePopup and postPopup.
-	"""
-	store = settings.runtime.store
-	if store is None:
-		return
-	if RepoManagerDialog.active is not None:
-		RepoManagerDialog.active.Raise()
-		return
-	if popup:
-		gui.mainFrame.prePopup()
-	dialog = RepoManagerDialog(parent, store.entries)
-	RepoManagerDialog.active = dialog
-	try:
-		if dialog.ShowModal() == wx.ID_OK:
-			store.setEntries(dialog.getEntries())
-			try:
-				store.save()
-			except OSError:
-				log.error("GithubStatMonitor: could not save the repository list", exc_info=True)
-			if settings.runtime.onChanged:
-				settings.runtime.onChanged()
-	finally:
-		RepoManagerDialog.active = None
-		dialog.Destroy()
-		if popup:
-			gui.mainFrame.postPopup()
 
 
 class GithubStatMonitorSettingsPanel(gui.settingsDialogs.SettingsPanel):
@@ -619,6 +664,12 @@ class GithubStatMonitorSettingsPanel(gui.settingsDialogs.SettingsPanel):
 		self.listedChoice.SetSelection(self._indexOf(settings.LISTED_CHOICES, settings.get("listed")))
 
 		# Translators: Label of a choice in the settings panel.
+		self.sortChoice = helper.addLabeledControl(
+			_("Sor&t repositories:"), wx.Choice, choices=[label for value, label in settings.SORT_CHOICES],
+		)
+		self.sortChoice.SetSelection(self._indexOf(settings.SORT_CHOICES, settings.get("sort")))
+
+		# Translators: Label of a choice in the settings panel.
 		self.nameChoice = helper.addLabeledControl(
 			_("Repository &name format:"), wx.Choice,
 			choices=[label for value, label in settings.NAME_FORMAT_CHOICES],
@@ -632,11 +683,16 @@ class GithubStatMonitorSettingsPanel(gui.settingsDialogs.SettingsPanel):
 		)
 		self.announceChoice.SetSelection(self._indexOf(settings.ANNOUNCE_CHOICES, settings.get("announce")))
 
+		# Translators: Label of a check box in the settings panel. The change is shown after the downloads,
+		# like 12 (+3).
+		self.changeCheck = helper.addItem(wx.CheckBox(self, label=_("Show the &change since last viewed, like 12 (+3)")))
+		self.changeCheck.SetValue(settings.get("showChange"))
+
 		# Translators: Label of a check box in the settings panel.
 		self.seenCheck = helper.addItem(wx.CheckBox(self, label=_("Mark as &seen when the results window closes")))
 		self.seenCheck.SetValue(settings.get("markSeenOnClose"))
 
-		# Translators: Button in the settings panel that opens the dialog for the list of repositories.
+		# Translators: Button in the settings panel that opens the window where repositories are managed.
 		self.manageButton = helper.addItem(wx.Button(self, label=_("&Manage repositories...")))
 		self.manageButton.Bind(wx.EVT_BUTTON, self.onManage)
 
@@ -648,7 +704,8 @@ class GithubStatMonitorSettingsPanel(gui.settingsDialogs.SettingsPanel):
 		return 0
 
 	def onManage(self, evt):
-		manageRepositories(self, False)
+		if settings.runtime.openWindow:
+			settings.runtime.openWindow(self)
 
 	def onSave(self):
 		conf = config.conf[settings.SECTION]
@@ -656,8 +713,10 @@ class GithubStatMonitorSettingsPanel(gui.settingsDialogs.SettingsPanel):
 		conf["interval"] = interval
 		conf["mode"] = settings.MODE_CHOICES[max(0, self.modeChoice.GetSelection())][0]
 		conf["listed"] = settings.LISTED_CHOICES[max(0, self.listedChoice.GetSelection())][0]
+		conf["sort"] = settings.SORT_CHOICES[max(0, self.sortChoice.GetSelection())][0]
 		conf["nameFormat"] = settings.NAME_FORMAT_CHOICES[max(0, self.nameChoice.GetSelection())][0]
 		conf["announce"] = settings.ANNOUNCE_CHOICES[max(0, self.announceChoice.GetSelection())][0]
+		conf["showChange"] = self.changeCheck.GetValue()
 		conf["markSeenOnClose"] = self.seenCheck.GetValue()
 		if settings.runtime.onChanged:
 			settings.runtime.onChanged()

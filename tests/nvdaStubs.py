@@ -3,8 +3,11 @@
 # outside NVDA. Nothing here reproduces NVDA behavior beyond what the tests need.
 
 import builtins
+import itertools
 import sys
 import types
+
+_constants = itertools.count(1)
 
 
 class _WxModule(types.ModuleType):
@@ -13,7 +16,9 @@ class _WxModule(types.ModuleType):
 	def __getattr__(self, name):
 		if name.startswith("__"):
 			raise AttributeError(name)
-		if name.isupper() or name.startswith("EVT_"):
+		if name.isupper():
+			value = next(_constants)
+		elif name.startswith("EVT_"):
 			value = 0
 		else:
 			value = type(name, (object,), {"__init__": lambda self, *args, **kwargs: None})
@@ -36,7 +41,7 @@ class FakeConf(dict):
 	def __missing__(self, key):
 		return {
 			"interval": 60, "mode": "latest", "listed": "all", "nameFormat": "repo",
-			"announce": "off", "markSeenOnClose": True,
+			"announce": "off", "markSeenOnClose": True, "showChange": False, "sort": "manual",
 		}
 
 
@@ -84,7 +89,8 @@ def install(configPath="."):
 			return function
 		return decorator
 
-	_module("scriptHandler", script=script)
+	repeats = types.SimpleNamespace(count=0)
+	_module("scriptHandler", script=script, getLastScriptRepeatCount=lambda: repeats.count)
 	messages = []
 	beeps = []
 	_module("ui", message=lambda text, *args, **kwargs: messages.append(text))
@@ -118,4 +124,6 @@ def install(configPath="."):
 	guiHelper = _module("gui.guiHelper", BoxSizerHelper=BoxSizerHelper)
 	mainFrame = FakeMainFrame()
 	_module("gui", mainFrame=mainFrame, settingsDialogs=settingsDialogs, guiHelper=guiHelper)
-	return types.SimpleNamespace(messages=messages, beeps=beeps, conf=conf, mainFrame=mainFrame)
+	return types.SimpleNamespace(
+		messages=messages, beeps=beeps, conf=conf, mainFrame=mainFrame, repeats=repeats,
+	)

@@ -41,7 +41,7 @@ jobs:
       - name: Check if .pot actually changed
         id: potdiff
         run: |
-          git add docImages.pot buildVars.py
+          git add GithubStatMonitor.pot buildVars.py
           if git diff --cached --quiet; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
@@ -62,7 +62,7 @@ jobs:
         uses: actions/github-script@v7
         with:
           script: |
-            // These are the translators of YoutubePlus. Keep, shorten or replace the list for this add-on.
+            // The people to notify. Add or remove names here, for example when this add-on has its own translators.
             const assignees = [
               "NVDATH",
               "ninhhoang205",
@@ -73,7 +73,7 @@ jobs:
             const mentions = assignees.map(u => `@${u}`).join(" ");
             const repo = context.repo;
             const runUrl = `https://github.com/${repo.owner}/${repo.repo}/actions/runs/${context.runId}`;
-            const potRawUrl = `https://raw.githubusercontent.com/${repo.owner}/${repo.repo}/${context.ref.replace('refs/heads/','')}/docImages.pot`;
+            const potRawUrl = `https://raw.githubusercontent.com/${repo.owner}/${repo.repo}/${context.ref.replace('refs/heads/','')}/GithubStatMonitor.pot`;
             const changelogRawUrl = `https://raw.githubusercontent.com/${repo.owner}/${repo.repo}/${context.ref.replace('refs/heads/','')}/changelog.md`;
             const readmeRawUrl = `https://raw.githubusercontent.com/${repo.owner}/${repo.repo}/${context.ref.replace('refs/heads/','')}/readme.md`;
 

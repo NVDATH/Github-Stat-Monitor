@@ -27,15 +27,18 @@ def test_everyModuleImports():
 def test_formatRow():
 	from githubStatMonitor import dialogs
 	from githubStatMonitor.rows import Row
-	repo = Row("repo", "a/b", "a/b", "b", count=7, path=("a/b",))
+	repo = Row("repo", "a/b", "a/b", "b", count=7, delta=3, path=("a/b",))
 	assert dialogs.formatRow(repo) == ("b", "7")
+	assert dialogs.formatRow(repo, True) == ("b", "7 (+3)")
+	assert dialogs.formatRow(Row("repo", "a/b", "a/b", "b", count=7, delta=0), True) == ("b", "7")
+	assert dialogs.formatRow(Row("repo", "a/b", "a/b", "b", count=7, delta=7, isNew=True), True) == ("b", "7 (New)")
 	beta = Row("release", "a/b#1", "a/b", "v1", count=0, prerelease=True)
 	assert dialogs.formatRow(beta) == ("v1 (pre-release)", "0")
-	assert dialogs.formatRow(Row("error", "k", "x/y", "x", errorKind="notFound"))[1] == "Repository not found"
+	assert dialogs.formatRow(Row("error", "k", "x/y", "x", errorKind="notFound"), True)[1] == "Repository not found"
 	assert dialogs.formatRow(Row("error", "k", "x/y", "x", errorKind="http", errorDetail="500"))[1] == "Error 500"
 	assert dialogs.formatRow(Row("pending", "k", "x/y", "x"))[1] == "Not checked yet"
-	assert dialogs.formatRow(Row("repo", "k", "x/y", "x", count=None))[1] == "No releases"
-	assert dialogs.formatRow(Row("asset", "k", "x/y", "f.zip", count=2)) == ("f.zip", "2")
+	assert dialogs.formatRow(Row("repo", "k", "x/y", "x", count=None), True)[1] == "No releases"
+	assert dialogs.formatRow(Row("asset", "k", "x/y", "f.zip", count=2, delta=1), True) == ("f.zip", "2 (+1)")
 	long = dialogs.formatRow(Row("repo", "k", "x/y", "x" * 800, count=1))[0]
 	assert len(long.encode("utf-16-le")) // 2 <= 500
 	assert dialogs.formatAge(10) == "just now" and dialogs.formatAge(300) == "5 min ago"
@@ -47,20 +50,25 @@ def test_titlesAndStatusText():
 	from githubStatMonitor.rows import repoKey
 	from githubStatMonitor.store import Store
 	store = Store(None)
+	assert dialogs.levelTitle(store.buildView(), (), "repo") == "GitHub Stat Monitor, no repositories"
 	store.setRepos(["Owner/alpha"])
 	store.applyResult("Owner/alpha", okResult([release(5, "v5", [asset(1, 3), asset(2, 4)]), release(4, "v4", [asset(3, 1)])]), 1)
 	view = store.buildView()
 	key = repoKey("Owner/alpha")
-	assert dialogs.levelTitle(view, (), "repo") == "GitHub Stat Monitor, not checked yet"
+	assert dialogs.levelTitle(view, (), "repo") == "GitHub Stat Monitor, all repositories, not checked yet"
+	assert dialogs.levelTitle(view, (), "repo", True) == "GitHub Stat Monitor, changed only, not checked yet"
+	assert dialogs.levelTitle(view, (), "repo", True, False) == "GitHub Stat Monitor, no changes, not checked yet"
+	store.setLastCheck(__import__("time").time() - 300)
+	assert dialogs.levelTitle(store.buildView(), (), "repo") == "GitHub Stat Monitor, all repositories, checked 5 min ago"
 	assert dialogs.levelTitle(view, (key,), "repo") == "alpha, total 8"
 	assert dialogs.levelTitle(view, (key, 5), "ownerRepo") == "Owner/alpha, v5, total 7"
 	assert [dialogs.levelLabel(path) for path in ((), (key,), (key, 5))] == ["Repositories:", "Releases:", "Files:"]
-	assert dialogs.rateText(None, 100) == "GitHub requests: not known yet"
+	assert dialogs.rateText(None, 100) == "Requests: not known yet"
 	rate = {"limit": 60, "remaining": 53, "reset": 1000 + 12 * 60, "seen": 1000}
-	assert dialogs.rateText(rate, 1000) == "GitHub requests: 7 of 60 used, 53 left, resets in 12 min"
-	assert dialogs.rateText(rate, 1000 + 12 * 60 - 20) == "GitHub requests: 7 of 60 used, 53 left, resets in 20 s"
-	assert dialogs.rateText(rate, 1000 + 13 * 60) == "GitHub requests: 60 available, the count has been reset"
-	assert dialogs.rateText({"limit": None, "remaining": 0, "reset": 5000, "seen": 1}, 4999).startswith("GitHub requests: 60 of 60")
+	assert dialogs.rateText(rate, 1000) == "7 of 60 used, resets in 12 min"
+	assert dialogs.rateText(rate, 1000 + 12 * 60 - 20) == "7 of 60 used, resets in 20 s"
+	assert dialogs.rateText(rate, 1000 + 13 * 60) == "0 of 60 used"
+	assert dialogs.rateText({"limit": None, "remaining": 0, "reset": 5000, "seen": 1}, 4999).startswith("60 of 60 used")
 
 
 def test_settingsHelpers():
@@ -81,27 +89,73 @@ def makePlugin(tmp_path):
 
 def test_pluginLifecycleAndRegistration(tmp_path):
 	from gui.settingsDialogs import NVDASettingsDialog
+	from githubStatMonitor import settings as settings_
 	package, plugin = makePlugin(tmp_path)
 	try:
 		assert package.GithubStatMonitorSettingsPanel in NVDASettingsDialog.categoryClasses
 		assert plugin._intervalSeconds == 3600
-		for name in ("script_checkNow", "script_showResults", "script_showAllResults", "script_manageRepositories"):
+		for name in ("script_checkNow", "script_showResults"):
 			assert callable(getattr(plugin, name))
 			assert "gesture" not in getattr(plugin, name).scriptMetadata
+		assert not hasattr(plugin, "script_showAllResults") and not hasattr(plugin, "script_manageRepositories")
+		assert settings_.runtime.openWindow == plugin._openWindowFromSettings
 	finally:
 		plugin.terminate()
 	assert package.GithubStatMonitorSettingsPanel not in NVDASettingsDialog.categoryClasses
 	assert not plugin.monitor._thread.is_alive() or plugin.monitor._stop.is_set()
+	assert settings_.runtime.openWindow is None
+
+
+class FakeWindow:
+	"""Stands in for ResultsDialog, which needs real windows."""
+
+	instance = None
+	made = []
+
+	def __init__(self, parent, host, view, mode, onlyChanged, nameStyle, showChange, sort, markSeen, modal=False):
+		self.args = dict(
+			host=host, mode=mode, onlyChanged=onlyChanged, nameStyle=nameStyle, showChange=showChange,
+			sort=sort, markSeen=markSeen, modal=modal, repos=len(view.views),
+		)
+		FakeWindow.made.append(self.args)
+		self.events = []
+
+	def Show(self):
+		self.events.append("show")
+
+	def ShowModal(self):
+		self.events.append("modal")
+		return 0
+
+	def Destroy(self):
+		self.events.append("destroy")
+
+	def Raise(self):
+		self.events.append("raise")
+
+
+def useFakeWindow(package):
+	FakeWindow.instance = None
+	FakeWindow.made = []
+	original = package.ResultsDialog
+	package.ResultsDialog = FakeWindow
+	return original
 
 
 def test_noRepositoriesMessages(tmp_path):
 	package, plugin = makePlugin(tmp_path)
+	original = useFakeWindow(package)
 	try:
 		FAKE.messages.clear()
 		plugin.script_checkNow(None)
+		assert FAKE.messages and FAKE.messages[0].startswith("No repositories")
+		# The window is where repositories are added, so it opens even with the "changed only" listing.
+		FAKE.conf["githubStatMonitor"] = dict(FAKE.conf["githubStatMonitor"], listed="changed")
 		plugin.script_showResults(None)
-		assert len(FAKE.messages) == 2 and all(m.startswith("No repositories") for m in FAKE.messages)
+		assert len(FakeWindow.made) == 1 and FakeWindow.made[0]["repos"] == 0
+		assert FakeWindow.made[0]["onlyChanged"] is False
 	finally:
+		package.ResultsDialog = original
 		plugin.terminate()
 
 
@@ -157,21 +211,95 @@ def test_backgroundAnnouncement(tmp_path):
 		plugin.terminate()
 
 
-def test_showResultsWithNothingChangedSaysSo(tmp_path):
+def test_showResultsWithNothingChangedSaysSoAndTwiceForcesTheWindow(tmp_path):
 	package, plugin = makePlugin(tmp_path)
+	original = useFakeWindow(package)
 	try:
 		plugin.store.setRepos(["a/one"])
-		from githubStatMonitor.client import FetchResult
 		plugin.store.applyResult("a/one", okResult([release(1, "v1", [asset(1, 5)])]), 1)
 		FAKE.conf["githubStatMonitor"] = {
 			"interval": 60, "mode": "latest", "listed": "changed", "nameFormat": "repo",
-			"announce": "off", "markSeenOnClose": True,
+			"announce": "off", "markSeenOnClose": True, "showChange": True, "sort": "mostFirst",
 		}
 		FAKE.messages.clear()
+		FAKE.repeats.count = 0
 		plugin.script_showResults(None)
-		assert FAKE.messages == ["No changes since last viewed"]
-		assert package.ResultsDialog.instance is None
+		assert FAKE.messages == ["No changes since last viewed"] and FakeWindow.made == []
+		FAKE.repeats.count = 1  # pressed again quickly
+		plugin.script_showResults(None)
+		assert len(FakeWindow.made) == 1
+		args = FakeWindow.made[0]
+		assert args["onlyChanged"] is False and args["showChange"] is True and args["sort"] == "mostFirst"
+		assert args["markSeen"] == plugin._markSeen and args["modal"] is False and args["host"] is plugin
+		assert FAKE.mainFrame.calls[-1] == "pre"  # the window brackets itself with postPopup when it closes
+		# Something changed: the first press opens the window with the changed ones only.
+		FakeWindow.instance = package.ResultsDialog.instance = None
+		plugin.store.applyResult("a/one", okResult([release(1, "v1", [asset(1, 9)])]), 2)
+		FAKE.repeats.count = 0
+		plugin.script_showResults(None)
+		assert len(FakeWindow.made) == 2 and FakeWindow.made[1]["onlyChanged"] is True
 	finally:
+		package.ResultsDialog = original
+		plugin.terminate()
+
+
+def test_showResultsRaisesTheOpenWindow(tmp_path):
+	package, plugin = makePlugin(tmp_path)
+	original = useFakeWindow(package)
+	try:
+		plugin.store.setRepos(["a/one"])
+		plugin.store.applyResult("a/one", okResult([release(1, "v1", [asset(1, 5)])]), 1)
+		opened = FakeWindow(None, plugin, plugin.store.buildView(), "latest", False, "repo", False, "manual", None)
+		opened.list = types.SimpleNamespace(SetFocus=lambda: opened.events.append("focus"))
+		package.ResultsDialog.instance = opened
+		FakeWindow.made = []
+		plugin.script_showResults(None)
+		assert FakeWindow.made == [] and opened.events == ["raise", "focus"]
+	finally:
+		package.ResultsDialog.instance = None
+		package.ResultsDialog = original
+		plugin.terminate()
+
+
+def test_firstShowFetchesWhenNothingWasFetched(tmp_path):
+	package, plugin = makePlugin(tmp_path)
+	original = useFakeWindow(package)
+	try:
+		plugin.store.setRepos(["a/one"])
+		done = threading.Event()
+		plugin.monitor._fetch = lambda name, etag=None: okResult([release(1, "v1", [asset(1, 5)])])
+		wrapped = plugin._onCycleDone
+
+		def finished(result):
+			wrapped(result)
+			done.set()
+		plugin.monitor._onCycleDone = finished
+		FAKE.conf["githubStatMonitor"] = dict(FAKE.conf["githubStatMonitor"], listed="all")
+		plugin.script_showResults(None)
+		assert done.wait(5)
+		assert len(FakeWindow.made) == 1  # the window opened after the check
+	finally:
+		package.ResultsDialog.instance = None
+		package.ResultsDialog = original
+		plugin.terminate()
+
+
+def test_windowFromSettingsIsModalAndRepositoryChangesAreSaved(tmp_path):
+	package, plugin = makePlugin(tmp_path)
+	original = useFakeWindow(package)
+	try:
+		from githubStatMonitor import settings as settings_
+		plugin.store.setRepos(["a/one"])
+		settings_.runtime.openWindow(object())
+		assert FakeWindow.made[0]["modal"] is True and FakeWindow.made[0]["onlyChanged"] is False
+		assert package.ResultsDialog.instance is None
+		plugin.store.setEntries([("a/one", "One"), ("a/two", "")])
+		plugin.repositoriesChanged()
+		import json
+		saved = json.load(open(str(tmp_path / "githubStatMonitor.json"), encoding="utf-8"))
+		assert saved["repos"] == ["a/one", "a/two"] and saved["aliases"] == {"a/one": "One"}
+	finally:
+		package.ResultsDialog = original
 		plugin.terminate()
 
 
