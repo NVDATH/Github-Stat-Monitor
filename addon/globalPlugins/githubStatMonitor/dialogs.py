@@ -104,15 +104,15 @@ def rateText(rate, now):
 	"""Status bar text about the GitHub requests, from the state seen in the last response."""
 	if not rate:
 		# Translators: Status bar of the results window, before any request to GitHub was made.
-		return _("Requests: not known yet")
+		return _("GitHub requests: not known yet")
 	limit = rate.get("limit") or DEFAULT_RATE_LIMIT
 	if now >= rate["reset"]:
 		# Translators: Status bar of the results window when GitHub's request counter has been reset since
 		# the last request. {limit} is the number of requests allowed per hour.
-		return _("0 of {limit} used").format(limit=limit)
+		return _("GitHub requests: 0 of {limit} used").format(limit=limit)
 	# Translators: Status bar of the results window. {used} requests of the {limit} allowed per hour were
 	# used, and the count resets in {wait}, such as "12 min".
-	return _("{used} of {limit} used, resets in {wait}").format(
+	return _("GitHub requests: {used} of {limit} used, resets in {wait}").format(
 		used=max(0, limit - max(0, rate["remaining"])), limit=limit, wait=formatWait(rate["reset"] - now),
 	)
 
@@ -273,10 +273,10 @@ class ResultsDialog(wx.Dialog):
 		self.list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self.onActivated)
 		self.list.Bind(wx.EVT_KEY_DOWN, self.onKeyDown)
 		self.Bind(wx.EVT_CHAR_HOOK, self.onCharHook)
-		self.addButton.Bind(wx.EVT_BUTTON, lambda evt: self._add())
-		self.refreshButton.Bind(wx.EVT_BUTTON, lambda evt: self._refreshFocused())
-		self.refreshAllButton.Bind(wx.EVT_BUTTON, lambda evt: self._refreshAll())
-		self.toggleButton.Bind(wx.EVT_BUTTON, lambda evt: self._toggleListed())
+		self.addButton.Bind(wx.EVT_BUTTON, lambda evt: self._afterButton(self._add))
+		self.refreshButton.Bind(wx.EVT_BUTTON, lambda evt: self._afterButton(self._refreshFocused))
+		self.refreshAllButton.Bind(wx.EVT_BUTTON, lambda evt: self._afterButton(self._refreshAll))
+		self.toggleButton.Bind(wx.EVT_BUTTON, lambda evt: self._afterButton(self._toggleListed))
 		self.sortButton.Bind(wx.EVT_BUTTON, self.onSort)
 		self.copyButton.Bind(wx.EVT_BUTTON, self.onCopy)
 		self.closeButton.Bind(wx.EVT_BUTTON, lambda evt: self.Close())
@@ -318,6 +318,9 @@ class ResultsDialog(wx.Dialog):
 
 	def _render(self, focusKey=None):
 		"""Show the rows of the current level again, focusing the row with focusKey, else the first."""
+		if self.list.HasFocus():
+			# NVDA reads the focused row a second time after the list changed under it.
+			self._host.armFocusGuard(self.list.GetHandle())
 		self.rows = self._buildRows()
 		if self._path and levelInfo(self._view, self._path, self._nameStyle) is None:
 			# What this level showed does not exist any more.
@@ -342,10 +345,15 @@ class ResultsDialog(wx.Dialog):
 
 	def _focusRow(self, index, clear=False):
 		if clear:
+			# Before the window is shown, in the same steps as the repository dialogs of NVDA.
 			self.list.SetItemState(-1, 0, wx.LIST_STATE_SELECTED | wx.LIST_STATE_FOCUSED)
-		# The list has a single selection, so selecting a row deselects the previous one.
-		self.list.Select(index)
-		self.list.Focus(index)
+			self.list.Select(index)
+			self.list.Focus(index)
+		else:
+			# One change of state, so NVDA gets one notification. The list has a single selection, so
+			# the row that was selected is deselected by the control.
+			state = wx.LIST_STATE_SELECTED | wx.LIST_STATE_FOCUSED
+			self.list.SetItemState(index, state, state)
 		self.list.EnsureVisible(index)
 
 	def _focusEmpty(self):
@@ -356,6 +364,19 @@ class ResultsDialog(wx.Dialog):
 			self.toggleButton.SetFocus()
 		else:
 			self.addButton.SetFocus()
+
+	def _afterButton(self, action):
+		"""Run what a button does, then give the keyboard back to the list."""
+		action()
+		self._returnFocus()
+
+	def _returnFocus(self):
+		if self._closing:
+			return
+		if not self.rows:
+			self._focusEmpty()
+		elif not self.list.HasFocus():
+			self.list.SetFocus()
 
 	def _setUsable(self, button, usable):
 		"""Show and enable together, or hide and disable together."""
@@ -487,6 +508,7 @@ class ResultsDialog(wx.Dialog):
 		position = self.sortButton.GetPosition()
 		self.PopupMenu(menu, wx.Point(position.x, position.y + self.sortButton.GetSize().height))
 		menu.Destroy()
+		self._returnFocus()
 
 	def _onSortChosen(self, choices):
 		def handler(evt):
@@ -497,6 +519,8 @@ class ResultsDialog(wx.Dialog):
 	def setSort(self, key, label):
 		focused = self._focusedRow()
 		self._sort = key
+		# Kept like a choice made in the settings.
+		settings.setValue("sort", key)
 		self._render(focused.key if focused is not None else None)
 		ui.message(label)
 
@@ -619,6 +643,7 @@ class ResultsDialog(wx.Dialog):
 		if api.copyToClip("\n".join(lines)):
 			# Translators: Spoken after the rows of the results list were copied to the clipboard.
 			ui.message(_("Copied"))
+		self._returnFocus()
 
 	def onClose(self, evt):
 		if self._closing:

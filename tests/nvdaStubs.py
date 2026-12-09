@@ -39,10 +39,11 @@ class FakeConf(dict):
 		self.spec = {}
 
 	def __missing__(self, key):
-		return {
+		section = self[key] = {
 			"interval": 60, "mode": "latest", "listed": "all", "nameFormat": "repo",
 			"announce": "off", "markSeenOnClose": True, "showChange": False, "sort": "manual",
 		}
+		return section
 
 
 class FakeAction:

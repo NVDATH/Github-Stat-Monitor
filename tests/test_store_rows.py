@@ -292,6 +292,14 @@ def test_sortByDownloads():
 	assert names("manual") == ["a/low", "a/high", "a/none", "a/mid", "a/err"]
 	assert names("mostFirst") == ["a/high", "a/mid", "a/low", "a/none", "a/err"]
 	assert names("leastFirst") == ["a/low", "a/mid", "a/high", "a/none", "a/err"]
+	# By the new downloads since last viewed: the most new ones first, the same amount keeps the order.
+	store.applyResult("a/low", okResult([release(1, "v", [asset(1, 4)])]), 2)
+	store.applyResult("a/mid", okResult([release(3, "v", [asset(3, 31)])]), 2)
+	view = store.buildView()
+	assert names("changeFirst") == ["a/low", "a/mid", "a/high", "a/none", "a/err"]
+	store.applyResult("a/mid", okResult([release(3, "v", [asset(3, 40)])]), 3)
+	view = store.buildView()
+	assert names("changeFirst") == ["a/mid", "a/low", "a/high", "a/none", "a/err"]
 	# The order only applies to the repositories; the releases keep GitHub's order.
 	store2 = makeStore()
 	store2.applyResult("Owner/alpha", okResult([release(2, "v2", [asset(1, 1)]), release(1, "v1", [asset(2, 50)])]), 1)

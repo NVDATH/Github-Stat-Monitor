@@ -63,12 +63,12 @@ def test_titlesAndStatusText():
 	assert dialogs.levelTitle(view, (key,), "repo") == "alpha, total 8"
 	assert dialogs.levelTitle(view, (key, 5), "ownerRepo") == "Owner/alpha, v5, total 7"
 	assert [dialogs.levelLabel(path) for path in ((), (key,), (key, 5))] == ["Repositories:", "Releases:", "Files:"]
-	assert dialogs.rateText(None, 100) == "Requests: not known yet"
+	assert dialogs.rateText(None, 100) == "GitHub requests: not known yet"
 	rate = {"limit": 60, "remaining": 53, "reset": 1000 + 12 * 60, "seen": 1000}
-	assert dialogs.rateText(rate, 1000) == "7 of 60 used, resets in 12 min"
-	assert dialogs.rateText(rate, 1000 + 12 * 60 - 20) == "7 of 60 used, resets in 20 s"
-	assert dialogs.rateText(rate, 1000 + 13 * 60) == "0 of 60 used"
-	assert dialogs.rateText({"limit": None, "remaining": 0, "reset": 5000, "seen": 1}, 4999).startswith("60 of 60 used")
+	assert dialogs.rateText(rate, 1000) == "GitHub requests: 7 of 60 used, resets in 12 min"
+	assert dialogs.rateText(rate, 1000 + 12 * 60 - 20) == "GitHub requests: 7 of 60 used, resets in 20 s"
+	assert dialogs.rateText(rate, 1000 + 13 * 60) == "GitHub requests: 0 of 60 used"
+	assert dialogs.rateText({"limit": None, "remaining": 0, "reset": 5000, "seen": 1}, 4999).startswith("GitHub requests: 60 of 60 used")
 
 
 def test_settingsHelpers():
@@ -334,5 +334,45 @@ def test_refreshFromTheResultsWindow(tmp_path):
 		assert FAKE.messages[-1].startswith(("No changes", "Changed since"))
 		from githubStatMonitor.monitor import CycleResult
 		assert plugin.problemText(CycleResult(True)) is None
+	finally:
+		plugin.terminate()
+
+
+class FocusEvent:
+	def __init__(self, handle, row):
+		self.windowHandle = handle
+		self.IAccessibleChildID = row
+
+
+def test_repeatedFocusEventForTheSameRowIsDroppedForAShortTime(tmp_path, monkeypatch):
+	import time as timeModule
+	package, plugin = makePlugin(tmp_path)
+	try:
+		spoken = []
+
+		def deliver(handle, row):
+			plugin.event_gainFocus(FocusEvent(handle, row), lambda: spoken.append((handle, row)))
+		deliver(1, 1)
+		deliver(1, 1)
+		assert spoken == [(1, 1), (1, 1)]  # nothing is dropped unless the window asked for it
+		spoken.clear()
+		plugin.armFocusGuard(7)
+		deliver(7, 3)
+		deliver(7, 3)  # the repeat for the row that already had the focus
+		deliver(7, 4)  # an arrow key moved to another row
+		deliver(7, 4)
+		deliver(9, 4)  # another window is never touched
+		deliver(9, 4)
+		assert spoken == [(7, 3), (7, 4), (9, 4), (9, 4)]
+		# Objects without a row (not a list item) pass.
+		plugin.event_gainFocus(types.SimpleNamespace(windowHandle=7), lambda: spoken.append("object"))
+		plugin.event_gainFocus(types.SimpleNamespace(windowHandle=7), lambda: spoken.append("object"))
+		assert spoken[-2:] == ["object", "object"]
+		# After the short time everything passes again.
+		plugin._focusGuard["until"] = timeModule.time() - 1
+		spoken.clear()
+		deliver(7, 4)
+		deliver(7, 4)
+		assert spoken == [(7, 4), (7, 4)]
 	finally:
 		plugin.terminate()

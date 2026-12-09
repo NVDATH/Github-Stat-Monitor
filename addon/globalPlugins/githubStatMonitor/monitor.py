@@ -10,7 +10,8 @@ from . import client
 
 _log = logging.getLogger(__name__)
 
-STARTUP_DELAY = 20
+# Seconds after NVDA starts until the first background check, so that NVDA is done loading first.
+STARTUP_DELAY = 30
 RATE_LIMIT_DEFAULT_WAIT = 900
 RATE_LIMIT_MIN_WAIT = 60
 
@@ -45,7 +46,8 @@ class Monitor:
 		self._wake = threading.Event()
 		self._thread = None
 		self._startedAt = 0.0
-		self._lastRun = store.lastCheck
+		# Not the time of the last check: one check is made shortly after start, whenever the last one was.
+		self._lastRun = 0.0
 		self._blockedUntil = 0.0
 
 	def start(self):
@@ -77,6 +79,10 @@ class Monitor:
 		).start()
 		return True
 
+	def _nextDue(self, interval):
+		"""When the next background check is due, with an interval in seconds."""
+		return max(self._lastRun + interval, self._startedAt + self._startupDelay, self._blockedUntil)
+
 	def _loop(self):
 		while not self._stop.is_set():
 			interval = self._getInterval()
@@ -84,8 +90,7 @@ class Monitor:
 				self._wake.wait()
 				self._wake.clear()
 				continue
-			due = max(self._lastRun + interval, self._startedAt + self._startupDelay, self._blockedUntil)
-			timeout = due - self._clock()
+			timeout = self._nextDue(interval) - self._clock()
 			if timeout > 0 and self._wake.wait(timeout):
 				self._wake.clear()
 				continue

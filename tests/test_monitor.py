@@ -215,3 +215,16 @@ def test_checkNowPassesNames():
 	assert monitor.checkNow(["a/two"]) is True
 	assert finished.wait(5)
 	assert seen == ["a/two"]
+
+
+def test_firstCheckComesShortlyAfterStartWhateverTheLastCheckWas():
+	clock = Clock(5000.0)
+	store = Store(None)
+	store.setRepos(["a/one"])
+	store.setLastCheck(4990.0)  # checked ten seconds before NVDA was started again
+	monitor = Monitor(store, lambda: 3600, lambda result: None, fetch=fetchOk, clock=clock)
+	monitor._startedAt = 5000.0
+	assert monitor._startupDelay == 30
+	assert monitor._nextDue(3600) == 5030.0
+	monitor._cycle(False)
+	assert monitor._nextDue(3600) == 5000.0 + 3600  # after that the interval counts from the check

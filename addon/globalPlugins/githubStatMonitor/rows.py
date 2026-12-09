@@ -92,8 +92,8 @@ def buildRows(view, mode, onlyChanged, nameStyle, path=(), sort="manual"):
 
 	mode is "latest" or "total". At the top, with onlyChanged, repositories that have data but did not
 	change since they were last viewed are left out; repositories without data always stay, so a failure
-	is visible. A path that is not valid any more gives the top level. sort is "manual", "mostFirst" or
-	"leastFirst" and orders the repositories by their downloads.
+	is visible. A path that is not valid any more gives the top level. sort is "manual", "mostFirst",
+	"leastFirst" (by downloads) or "changeFirst" (by the new downloads since last viewed).
 	"""
 	resolved = resolve(view, path)
 	if resolved is None:
@@ -146,8 +146,10 @@ def _repoRows(view, mode, onlyChanged, nameStyle, sort="manual"):
 			"repo", rowKey, repo.name, name, count=count, delta=delta, isNew=isNew,
 			path=(rowKey,) if repo.releases else None,
 		))
+	# Stable, so repositories with the same value keep their order. Those without a count come last.
 	if sort in ("mostFirst", "leastFirst"):
-		# Stable, so repositories with the same count keep their order. Those without a count come last.
 		sign = -1 if sort == "mostFirst" else 1
 		rows.sort(key=lambda row: (1, 0) if row.count is None else (0, sign * row.count))
+	elif sort == "changeFirst":
+		rows.sort(key=lambda row: (1, 0) if row.count is None else (0, -row.delta))
 	return rows

@@ -13,10 +13,10 @@ No keyboard shortcuts are assigned by default. Assign them in NVDA menu > Prefer
 
 NVDA menu > Preferences > Settings > GitHub Stat Monitor.
 
-* **Background check interval**: Off, or every 5, 10, 15, 20, 30, 45 minutes or 1, 2, 4, 6, 12, 24 hours.
+* **Background check interval**: Off, or every 5, 10, 15, 20, 30, 45 minutes or 1, 2, 4, 6, 12, 24 hours. The first check is made about 30 seconds after NVDA starts.
 * **Downloads shown**: the downloads of the latest release only, or the total of all releases.
 * **Repositories listed**: all of them, or only those that changed since you last viewed the results.
-* **Sort repositories**: as arranged in the list, most downloads first, or fewest downloads first.
+* **Sort repositories**: as arranged in the list, most downloads first, fewest downloads first, or most new downloads first (the change since you last viewed).
 * **Repository name format**: repository name, or owner and repository name. A name you give to a repository (see below) is used instead.
 * **Announce changes found by background checks**: off, speak the names, or beep.
 * **Show the change since last viewed, like 12 (+3)**: puts the new downloads after the count. Nothing is added when there are none, and a release that appeared since you last looked is marked "(New)".
@@ -31,8 +31,8 @@ One list that works like folders. The title tells what is listed, for example "a
 * Press **Enter** or **Right arrow** on a repository to open it and see its releases, and on a release to see its files. **Left arrow** or **Backspace** goes back. The title of the window says where you are and the total downloads there, for example "yt-tts, total 12".
 * **F5** fetches the repository of the focused row again, **Ctrl+F5** fetches all of them. The buttons "Refresh repository" and "Refresh all" do the same. Refreshing all is only possible at the top level.
 * At the top level, **Add** adds a repository by `owner/name` or by its pasted address. On the focused repository, **F2** renames it, which sets the name shown instead of the name format of the settings (leave it empty to go back), **Delete** removes it after asking, and **Ctrl+Up arrow** and **Ctrl+Down arrow** move it in the list.
-* The button "Show all repositories" or "Show only changed" switches what is listed, and **Sort** opens a menu for the order by downloads. Both only apply to this window. Moving repositories needs every repository listed, in the order of the list.
-* The status bar tells how many requests to GitHub were used out of the allowed number, and when the count resets. It shows the state at the last request.
+* The button "Show all repositories" or "Show only changed" switches what is listed, and **Sort** opens a menu for the order by downloads. The switch only applies to this window, while the order you choose is kept like the setting. Moving repositories needs every repository listed, in the order of the list. After a button or the menu, the focus goes back to the list.
+* The status bar tells how many "GitHub requests" were used out of the allowed number, and when the count resets. It shows the state at the last request.
 * **Copy** puts the visible rows on the clipboard as text. **Close** (or Escape) closes the window, and the repositories are then marked as seen if the settings say so.
 
 ## GitHub limits

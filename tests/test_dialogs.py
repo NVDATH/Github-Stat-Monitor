@@ -23,6 +23,13 @@ class FakeList:
 		self.focused = -1
 		self.selected = -1
 		self.calls = []
+		self.hasFocus = True
+
+	def HasFocus(self):
+		return self.hasFocus
+
+	def GetHandle(self):
+		return 4321
 
 	def SetItemCount(self, count):
 		self.count = count
@@ -33,9 +40,13 @@ class FakeList:
 	def GetFocusedItem(self):
 		return self.focused
 
-	def SetItemState(self, *args):
-		self.calls.append("clear")
-		self.focused = self.selected = -1
+	def SetItemState(self, index, state, mask):
+		if index < 0:
+			self.calls.append("clear")
+			self.focused = self.selected = -1
+		else:
+			self.calls.append(("state", index))
+			self.focused = self.selected = index
 
 	def Select(self, index):
 		self.calls.append(("select", index))
@@ -50,6 +61,7 @@ class FakeList:
 
 	def SetFocus(self):
 		self.calls.append("setfocus")
+		self.hasFocus = True
 
 
 class FakeButton:
@@ -118,6 +130,7 @@ class FakeHost:
 		self.store = store
 		self.refreshes = []
 		self.changes = 0
+		self.guards = []
 
 	def startRefresh(self, names, onDone):
 		self.refreshes.append(names)
@@ -129,6 +142,9 @@ class FakeHost:
 
 	def repositoriesChanged(self):
 		self.changes += 1
+
+	def armFocusGuard(self, handle):
+		self.guards.append(handle)
 
 
 class Window(dialogs.ResultsDialog):
@@ -258,8 +274,8 @@ def test_theFirstFocusSequenceMatchesTheRepositoryDialogs():
 	window._focusRow(0, clear=True)
 	assert window.list.calls == ["clear", ("select", 0), ("focus", 0)]
 	window.list.calls.clear()
-	window._focusRow(1)  # later moves do not clear: a single selection list deselects the old row by itself
-	assert window.list.calls == [("select", 1), ("focus", 1)]
+	window._focusRow(1)  # later moves are one change of state: one notification for NVDA to read
+	assert window.list.calls == [("state", 1)] and window.list.focused == window.list.selected == 1
 
 
 def test_refreshKeysAndButtons():
@@ -291,7 +307,7 @@ def test_refreshAnswerRebuildsTheListAndSaysSo():
 	host.store.setRate(60, 50, int(time.time()) + 600, 1.0)
 	assert window._onRefreshed(types.SimpleNamespace()) is True
 	assert window.rows[1].count == 99 and window.list.focused == 1
-	assert say()[-1] == "Refreshed" and window.statusBar.text.startswith("10 of 60 used, resets in")
+	assert say()[-1] == "Refreshed" and window.statusBar.text.startswith("GitHub requests: 10 of 60 used, resets in")
 	window._closing = True
 	assert window._onRefreshed(types.SimpleNamespace()) is None  # a closed window leaves the result to the plugin
 
@@ -326,9 +342,12 @@ def test_inlineChangeAndSortUseTheSettings():
 	assert names(window) == ["beta", "gamma", "alpha"] and say()[-1] == "Most downloads first"
 	window.setSort("leastFirst", "Fewest downloads first")
 	assert names(window) == ["alpha", "gamma", "beta"]
+	window.setSort("changeFirst", "Most new downloads first")
+	assert names(window) == ["gamma", "alpha", "beta"]  # gamma has +5, the others no change keep their order
+	assert window.getCellText(0, 1) == "7 (+5)"
 	window._showChange = False
 	window._cache.clear()
-	assert window.getCellText(1, 1) == "7"
+	assert window.getCellText(0, 1) == "7"
 
 
 def test_renameWithF2(monkeypatch):
@@ -455,3 +474,53 @@ def test_copyIncludesTheTitleAndTheVisibleRows():
 		api.copyToClip = original
 	assert copied[0].split("\n") == [window.title, "alpha\t6", "beta\t40", "gamma\t2"]
 	assert say()[-1] == "Copied"
+
+
+def test_sortChosenInTheWindowIsKeptLikeASetting():
+	FAKE.conf["githubStatMonitor"] = {"sort": "manual"}
+	window = Window(FakeHost(threeRepos()))
+	window.setSort("mostFirst", "Most downloads first")
+	assert FAKE.conf["githubStatMonitor"]["sort"] == "mostFirst"
+	window.setSort("manual", "As arranged in the list")
+	assert FAKE.conf["githubStatMonitor"]["sort"] == "manual"
+
+
+def test_buttonsGiveTheKeyboardBackToTheList(monkeypatch):
+	store = threeRepos()
+	store.applyResult("o/beta", okResult([release(3, "v3", [asset(31, 45)])]), 2)  # something to list when only changed
+	host = FakeHost(store)
+	window = Window(host)
+	window.list.focused = 0
+	for action in (window._toggleListed, window._toggleListed, window._refreshFocused, window._refreshAll):
+		window.list.hasFocus = False  # the button had the focus
+		window._afterButton(action)
+		assert window.list.hasFocus and window.list.calls[-1] == "setfocus"
+	# When the list already has the focus nothing is asked of it again.
+	window.list.calls.clear()
+	window._afterButton(window._refreshFocused)
+	assert "setfocus" not in window.list.calls
+	# The sort menu and the copy button do the same.
+	import api
+	api.copyToClip = lambda text, notify=False: True
+	window.list.hasFocus = False
+	window.onCopy(None)
+	assert window.list.hasFocus
+	# An emptied list cannot take it; a usable button does.
+	window.rows = []
+	window.list.hasFocus = False
+	window._returnFocus()
+	assert window.addButton.hasFocus
+
+
+def test_listChangesArmTheFocusGuardOnlyWhenTheListHasTheFocus():
+	host = FakeHost(threeRepos())
+	window = Window(host)
+	window._render()
+	assert host.guards == [4321]
+	window.list.hasFocus = False
+	window._render()
+	assert host.guards == [4321]  # a list without the focus makes no focus event, so no guard
+	window.list.hasFocus = True
+	window.list.focused = 0
+	window.onKeyDown(FakeKey(wx.WXK_RIGHT))
+	assert host.guards == [4321, 4321]

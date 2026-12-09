@@ -19,7 +19,7 @@ CONF_SPEC = {
 	"announce": 'option("off", "speech", "beep", default="off")',
 	"markSeenOnClose": "boolean(default=True)",
 	"showChange": "boolean(default=False)",
-	"sort": 'option("manual", "mostFirst", "leastFirst", default="manual")',
+	"sort": 'option("manual", "mostFirst", "leastFirst", "changeFirst", default="manual")',
 }
 
 INTERVAL_MINUTES = (0, 5, 10, 15, 20, 30, 45, 60, 120, 240, 360, 720, 1440)
@@ -52,6 +52,9 @@ SORT_CHOICES = (
 	("mostFirst", _("Most downloads first")),
 	# Translators: A choice for the order of the repositories in the results window.
 	("leastFirst", _("Fewest downloads first")),
+	# Translators: A choice for the order of the repositories in the results window: those with the most
+	# new downloads since they were last viewed come first.
+	("changeFirst", _("Most new downloads first")),
 )
 
 ANNOUNCE_CHOICES = (
@@ -73,6 +76,11 @@ def registerConfig():
 
 def get(key):
 	return config.conf[SECTION][key]
+
+
+def setValue(key, value):
+	"""Change a setting like the settings panel does: NVDA writes it to disk as it does all its settings."""
+	config.conf[SECTION][key] = value
 
 
 def intervalLabel(minutes):

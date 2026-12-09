@@ -29,6 +29,8 @@ addonHandler.initTranslation()
 PROGRESS_INTERVAL = 1.5
 PROGRESS_PITCH = 600
 PROGRESS_LENGTH = 40
+# How long, after the statistics window changed its list, a repeated focus event for the same row is dropped.
+FOCUS_GUARD_SECONDS = 0.6
 
 
 class _ProgressBeeper:
@@ -64,6 +66,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		self._beeper = None
 		self._openAfterCheck = False
 		self._manualDone = None
+		self._focusGuard = None
 		self._intervalSeconds = 0
 		settings.registerConfig()
 		self.store = Store(os.path.join(globalVars.appArgs.configPath, "githubStatMonitor.json"))
@@ -107,6 +110,26 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		except OSError:
 			log.warning("GithubStatMonitor: could not save the stored data", exc_info=True)
 		super().terminate()
+
+	# Focus
+
+	def armFocusGuard(self, handle):
+		"""Used by the statistics window before it changes its list while the list has the focus.
+
+		After such a change NVDA gets a second focus event for the row that already has the focus and reads
+		it again. For a short time the first event for a row is let through and a repeat of it is dropped.
+		"""
+		self._focusGuard = {"handle": handle, "until": time.time() + FOCUS_GUARD_SECONDS, "last": None}
+
+	def event_gainFocus(self, obj, nextHandler):
+		guard = self._focusGuard
+		if guard is not None and time.time() < guard["until"]:
+			if getattr(obj, "windowHandle", None) == guard["handle"]:
+				row = getattr(obj, "IAccessibleChildID", None)
+				if row is not None and row == guard["last"]:
+					return
+				guard["last"] = row
+		nextHandler()
 
 	# Settings
 
