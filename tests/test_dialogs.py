@@ -24,6 +24,19 @@ class FakeList:
 		self.selected = -1
 		self.calls = []
 		self.hasFocus = True
+		self.columns = ["Name", "Downloads"]
+
+	def GetColumnCount(self):
+		return len(self.columns)
+
+	def InsertColumn(self, index, label, width=None):
+		self.columns.insert(index, label)
+
+	def DeleteColumn(self, index):
+		del self.columns[index]
+
+	def SetColumnWidth(self, index, width):
+		pass
 
 	def HasFocus(self):
 		return self.hasFocus
@@ -172,9 +185,11 @@ class Window(dialogs.ResultsDialog):
 		self.list = FakeList()
 		self.label = FakeLabel()
 		self.statusBar = FakeStatus()
-		for name in ("addButton", "refreshButton", "refreshAllButton", "toggleButton", "sortButton", "closeButton"):
+		for name in ("addButton", "refreshButton", "refreshAllButton", "toggleButton", "sortButton", "infoButton", "openButton", "downloadButton", "closeButton"):
 			setattr(self, name, FakeButton())
 		self.SetTitle(self._title())
+		self.label = FakeLabel()
+		self.label.SetLabel(dialogs.levelLabel(self._path, onlyChanged))
 		self._updateControls()
 		self.list.SetItemCount(len(self.rows))
 
@@ -229,7 +244,7 @@ def quiet():
 def test_topLevelStartsWithEveryControlUsable():
 	window = Window(FakeHost(threeRepos()))
 	assert names(window) == ["alpha", "beta", "gamma"] and window.list.count == 3
-	assert window.title == "GitHub Stat Monitor, all repositories, not checked yet"
+	assert window.title == "GitHub Stat Monitor, not checked yet" and window.label.label == "All repositories:"
 	for button in (window.addButton, window.refreshAllButton, window.toggleButton, window.sortButton):
 		assert button.visible and button.enabled
 	assert window.toggleButton.label == "&Show only changed" and window.refreshButton.enabled
@@ -253,8 +268,8 @@ def test_enteringARepositoryHidesAndDisablesTheTopLevelButtonsTogether():
 	window.onKeyDown(left)
 	assert window._path == (repoKey("o/alpha"),) and window.list.focused == 0 and not left.skipped
 	window.onKeyDown(FakeKey(wx.WXK_BACK))
-	assert window._path == () and window.list.focused == 0 and window.label.label == "Repositories:"
-	assert window.addButton.visible and window.addButton.enabled and say()[-1] == "Repositories"
+	assert window._path == () and window.list.focused == 0 and window.label.label == "All repositories:"
+	assert window.addButton.visible and window.addButton.enabled and say()[-1] == "All repositories"
 	# At the top level Left is not ours, and a row that cannot be opened ignores Right.
 	left = FakeKey(wx.WXK_LEFT)
 	window.onKeyDown(left)
@@ -316,11 +331,12 @@ def test_toggleBetweenChangedAndAll():
 	store = threeRepos()
 	store.applyResult("o/beta", okResult([release(3, "v3", [asset(31, 45)])]), 2)
 	window = Window(FakeHost(store), onlyChanged=True)
-	assert names(window) == ["beta"] and window.title.startswith("GitHub Stat Monitor, changed only")
+	assert names(window) == ["beta"] and window.label.label == "Changed repositories:"
 	assert window.toggleButton.label == "&Show all repositories"
+	assert window.title == "GitHub Stat Monitor, not checked yet"  # the title does not carry the listing
 	window._toggleListed()
-	assert names(window) == ["alpha", "beta", "gamma"] and window.title.startswith("GitHub Stat Monitor, all repositories")
-	assert window.toggleButton.label == "&Show only changed" and say()[-1] == window.title
+	assert names(window) == ["alpha", "beta", "gamma"] and window.label.label == "All repositories:"
+	assert window.toggleButton.label == "&Show only changed" and say()[-1] == "All repositories"
 	window.list.focused = 1
 	window._toggleListed()
 	assert names(window) == ["beta"]
@@ -328,9 +344,14 @@ def test_toggleBetweenChangedAndAll():
 
 def test_nothingChangedGivesAnEmptyListWithFocusOnTheToggle():
 	window = Window(FakeHost(threeRepos()), onlyChanged=True)
-	assert window.rows == [] and window.title.startswith("GitHub Stat Monitor, no changes")
+	assert window.rows == [] and window.label.label == "Changed repositories:"
 	window._render()
-	assert window.toggleButton.hasFocus and say()[-1] == window.title
+	assert window.toggleButton.hasFocus and say()[-1] == "No changes since last viewed"
+	window._toggleListed()
+	assert names(window) == ["alpha", "beta", "gamma"] and say()[-1] == "All repositories"
+	window._toggleListed()
+	assert window.rows == [] and say()[-1] == "No changes since last viewed"  # said once, not twice
+	assert say().count("No changes since last viewed") == 2
 
 
 def test_inlineChangeAndSortUseTheSettings():
@@ -524,3 +545,481 @@ def test_listChangesArmTheFocusGuardOnlyWhenTheListHasTheFocus():
 	window.list.focused = 0
 	window.onKeyDown(FakeKey(wx.WXK_RIGHT))
 	assert host.guards == [4321, 4321]
+
+
+class FakeMenu:
+	made = []
+
+	def __init__(self):
+		self.items = []
+		self.destroyed = False
+		FakeMenu.made.append(self)
+
+	def _add(self, label, radio, check=False):
+		item = types.SimpleNamespace(label=label, radio=radio, check=check, checked=None, id=100 + len(self.items))
+		item.GetId = lambda: item.id
+		item.Check = lambda value: setattr(item, "checked", value)
+		self.items.append(item)
+		return item
+
+	def Append(self, itemId, label):
+		return self._add(label, False)
+
+	def AppendRadioItem(self, itemId, label):
+		return self._add(label, True)
+
+	def AppendCheckItem(self, itemId, label):
+		return self._add(label, False, True)
+
+	def AppendSeparator(self):
+		self.items.append(None)
+
+	def Destroy(self):
+		self.destroyed = True
+
+
+def attachMenuFakes(window, monkeypatch, choose=None):
+	"""Give the window the menu calls it needs; popping up a menu picks the item labelled choose."""
+	FakeMenu.made = []
+	monkeypatch.setattr(wx, "Menu", FakeMenu, raising=False)
+	bound = {}
+	window.Bind = lambda event, handler, id=None: bound.__setitem__(id, handler)
+	window.Unbind = lambda event, id=None: bound.pop(id, None)
+	window.shownAt = None
+
+	def popupMenu(menu, point):
+		window.shownAt = point
+		if choose is not None:
+			item = next(item for item in menu.items if item is not None and item.label == choose)
+			bound[item.id](None)
+	window.PopupMenu = popupMenu
+	return bound
+
+
+def contextLabels(window):
+	return [None if entry is None else entry[0] for entry in window._contextEntries(window._focusedRow())]
+
+
+def runContext(window, label):
+	dict((entry[0], entry[1]) for entry in window._contextEntries(window._focusedRow()) if entry)[label]()
+
+
+def test_popupMenuRunsTheChosenItemAndLeavesNoHandlerBehind(monkeypatch):
+	window = Window(FakeHost(threeRepos()))
+	bound = attachMenuFakes(window, monkeypatch, "Two")
+	ran = []
+	window._popupMenu([("One", lambda: ran.append(1), None), None, ("Two", lambda: ran.append(2), True)], "here")
+	menu = FakeMenu.made[0]
+	assert ran == [2] and bound == {} and menu.destroyed and window.shownAt == "here"
+	assert [item and (item.label, item.radio, item.checked) for item in menu.items] == [
+		("One", False, None), None, ("Two", True, True),
+	]
+
+
+def test_sortMenuChecksTheCurrentOrderAndSpeaksTheLabelWithoutItsAccessKey(monkeypatch):
+	from githubStatMonitor import settings
+	window = Window(FakeHost(threeRepos()), sort="mostFirst")
+	window.sortButton.GetPosition = lambda: types.SimpleNamespace(x=5, y=6)
+	window.sortButton.GetSize = lambda: types.SimpleNamespace(height=20)
+	bound = attachMenuFakes(window, monkeypatch, "&Fewest downloads first")
+	window.onSort(None)
+	menu = FakeMenu.made[0]
+	assert [item.label for item in menu.items] == [label for key, label in settings.SORT_CHOICES]
+	assert [item.checked for item in menu.items] == [False, True, False, False]
+	assert window._sort == "leastFirst" and say()[-1] == "Fewest downloads first" and bound == {}
+
+
+def test_accessKeysOfTheSortLabelsAreDifferent():
+	from githubStatMonitor import settings
+	labels = [label for key, label in settings.SORT_CHOICES]
+	assert all(label.count("&") == 1 for label in labels)
+	assert len(set(label.split("&")[1][0].lower() for label in labels)) == len(labels)
+	assert settings.plainLabel("Most &new downloads first") == "Most new downloads first"
+	assert settings.plainLabel("Fish && &chips") == "Fish & chips"
+
+
+def test_contextMenuOfARepositoryHasEveryAction():
+	host = FakeHost(threeRepos())
+	window = Window(host)
+	window.list.focused = 1
+	assert contextLabels(window) == [
+		"&Open\tEnter", "&Info...", "Open on &GitHub\tCtrl+O", "&Refresh repository\tF5", None,
+		"Re&name...\tF2", "Watch download &statistics", "Watch new r&eleases", "Move &up\tCtrl+Up",
+		"Move &down\tCtrl+Down", "Remo&ve...\tDelete", None, "&Add...",
+	]
+	keys = [label.split("&")[1][0].lower() for label in contextLabels(window) if label]
+	assert len(set(keys)) == len(keys)  # one access key for each item of the menu
+	window.list.focused = 0
+	assert "Move &up\tCtrl+Up" not in contextLabels(window) and "Move &down\tCtrl+Down" in contextLabels(window)
+	window.list.focused = 2
+	assert "Move &down\tCtrl+Down" not in contextLabels(window) and "Move &up\tCtrl+Up" in contextLabels(window)
+	window.list.focused = 1
+	window._sort = "mostFirst"
+	assert not any(label and label.startswith("Move") for label in contextLabels(window))
+	window._sort = "manual"
+	window._onlyChanged = True
+	assert not any(label and label.startswith("Move") for label in contextLabels(window))
+
+
+def test_contextMenuActionsDoWhatTheKeysDo(monkeypatch):
+	host = FakeHost(threeRepos())
+	window = Window(host)
+	window.list.focused = 1
+	window._ask = lambda *args, **kwargs: "Bee"
+	runContext(window, "Re&name...\tF2")
+	assert host.store.aliasOf("o/beta") == "Bee" and names(window) == ["alpha", "Bee", "gamma"]
+	runContext(window, "Move &up\tCtrl+Up")
+	assert host.store.repos == ["o/beta", "o/alpha", "o/gamma"] and window.list.focused == 0
+	monkeypatch.setattr(wx, "MessageBox", lambda *args: wx.YES, raising=False)
+	runContext(window, "Remo&ve...\tDelete")
+	assert host.store.repos == ["o/alpha", "o/gamma"]
+	window._add = lambda: FAKE.messages.append("add")
+	runContext(window, "&Add...")
+	assert say()[-1] == "add"
+	runContext(window, "&Refresh repository\tF5")
+	assert host.refreshes == [["o/alpha"]]
+
+
+def test_contextMenuInsideARepositoryAndWithoutRows():
+	window = Window(FakeHost(threeRepos()))
+	window.list.focused = 0
+	runContext(window, "&Open\tEnter")
+	releaseMenu = ["&Open\tEnter", "&Info...", "Open on &GitHub\tCtrl+O", "&Refresh repository\tF5", None, "&Back\tLeft"]
+	assert window._path and contextLabels(window) == releaseMenu
+	runContext(window, "&Open\tEnter")  # a release opens its files, and a file has nothing to open
+	fileMenu = [
+		"&Download file\tEnter", "&Info...", "Open on &GitHub\tCtrl+O", "&Refresh repository\tF5", None, "&Back\tLeft",
+	]
+	assert contextLabels(window) == fileMenu
+	for menu in (releaseMenu, fileMenu):
+		keys = [label.split("&")[1][0].lower() for label in menu if label]
+		assert len(set(keys)) == len(keys)
+	runContext(window, "&Back\tLeft")
+	runContext(window, "&Back\tLeft")
+	assert window._path == ()
+	assert [entry[0] for entry in window._contextEntries(None)] == ["&Add..."]
+
+
+def test_contextMenuEventOpensTheMenuUnderTheFocusedRowOrAtTheMouse(monkeypatch):
+	window = Window(FakeHost(threeRepos()))
+	window.list.focused = 1
+	window.list.GetItemRect = lambda index: types.SimpleNamespace(x=0, y=40, height=20)
+	window.list.ClientToScreen = lambda point: point
+	window.ScreenToClient = lambda point: point
+	attachMenuFakes(window, monkeypatch)
+	window.onContextMenu(types.SimpleNamespace(GetPosition=lambda: wx.DefaultPosition))
+	assert FakeMenu.made[0].items[0].label == "&Open\tEnter" and window.shownAt is not None
+	mouse = object()
+	window.onContextMenu(types.SimpleNamespace(GetPosition=lambda: mouse))
+	assert window.shownAt is mouse and len(FakeMenu.made) == 2
+
+
+class FakeInfoDialog:
+	made = []
+	links = []
+	destroyed = 0
+
+	def __init__(self, parent, title, text, address=None, download=None):
+		FakeInfoDialog.made.append((title, text))
+		FakeInfoDialog.links.append((address, download))
+
+	def ShowModal(self):
+		return 0
+
+	def Destroy(self):
+		FakeInfoDialog.destroyed += 1
+
+
+def test_infoHelpers():
+	assert dialogs.formatSize(500) == "500 bytes" and dialogs.formatSize(2048) == "2.0 KB"
+	assert dialogs.formatSize(5 * 1024 * 1024) == "5.0 MB" and dialogs.formatSize(3 * 1024 ** 3) == "3.0 GB"
+	assert dialogs.parsePublished(None) is None and dialogs.parsePublished("nonsense") is None
+	assert dialogs.publishedText("", 0) == "" and dialogs.publishedText("nonsense", 0) == ""
+	assert dialogs.countText(5, 0, False) == "5" and dialogs.countText(5, 2, False) == "5 (+2)"
+	assert dialogs.countText(5, 5, True) == "5 (New)"
+
+
+def test_infoTextForARepositoryAReleaseAndAFile():
+	store = threeRepos()
+	store.applyResult(
+		"o/alpha",
+		okResult([release(2, "v2", [asset(21, 8), asset(22, 1)]), release(1, "v1", [asset(11, 9)], prerelease=True)]),
+		2,
+	)
+	view = store.buildView()
+	now = dialogs.parsePublished("2026-01-11T00:00:00Z")
+	key = repoKey("o/alpha")
+	top = dialogs.buildRows(view, "latest", False, "repo")
+	title, text = dialogs.infoText(view, top[0], "repo", now)
+	lines = text.split("\n")
+	assert title == "Information: alpha"
+	assert lines[:3] == [
+		"Repository: o/alpha", "Address: https://github.com/o/alpha",
+		"Watching: Download statistics and new releases",
+	]
+	assert lines[3].startswith("Last fetched: ")
+	assert lines[4:] == [
+		"Releases: 2", "Downloads of all releases: 18 (+3)", "Latest release: v2, 2026-01-01 00:00 UTC (10 d ago)",
+		"Downloads of the latest release: 9 (+3)", "", "Releases:",
+		"v2, 2026-01-01, downloads: 9 (+3)", "v1 (pre-release), 2026-01-01, downloads: 9",
+	]
+	releases = dialogs.buildRows(view, "latest", False, "repo", (key,))
+	title, text = dialogs.infoText(view, releases[0], "repo", now)
+	assert title == "Information: alpha, v2"
+	assert text.split("\n") == [
+		"Repository: o/alpha", "Release: v2", "Published: 2026-01-01 00:00 UTC (10 d ago)",
+		"Address: https://example.invalid/v2", "Downloads: 9 (+3)", "", "Files:",
+		"file21.nvda-addon, 1000 bytes, downloads: 8 (+3)", "file22.nvda-addon, 1000 bytes, downloads: 1",
+	]
+	assert "Release: v1 (pre-release)" in dialogs.infoText(view, releases[1], "repo", now)[1]
+	files = dialogs.buildRows(view, "latest", False, "repo", (key, 2))
+	title, text = dialogs.infoText(view, files[0], "repo", now)
+	assert title == "Information: file21.nvda-addon"
+	assert text.split("\n") == [
+		"Repository: o/alpha", "Name: file21.nvda-addon", "Size: 1000 bytes", "Downloads: 8 (+3)", "Release: v2",
+		"Published: 2026-01-01 00:00 UTC (10 d ago)", "Address: https://example.invalid/v2",
+	]
+	# A row whose data is gone gives nothing.
+	gone = types.SimpleNamespace(repo="o/alpha", kind="release", releaseId=99, assetId=None)
+	assert dialogs.infoText(view, gone, "repo", now) is None
+	assert dialogs.infoText(view, types.SimpleNamespace(repo="x/y", kind="repo", releaseId=None), "repo", now) is None
+
+
+def test_infoTextOfRepositoriesWithoutData():
+	from githubStatMonitor.client import FetchResult
+	store = Store(None)
+	store.setRepos(["o/bad", "o/new", "o/empty"])
+	failed = FetchResult("error")
+	failed.errorKind, failed.detail = "notFound", "404"
+	store.applyResult("o/bad", failed, 1)
+	store.applyResult("o/empty", okResult([]), 5)
+	view = store.buildView()
+	rows = dialogs.buildRows(view, "latest", False, "repo")
+	texts = [dialogs.infoText(view, row, "repo", 100)[1].split("\n") for row in rows]
+	watching = "Watching: Download statistics and new releases"
+	assert texts[0] == [
+		"Repository: o/bad", "Address: https://github.com/o/bad", watching, "Last problem: Repository not found",
+	]
+	assert texts[1] == ["Repository: o/new", "Address: https://github.com/o/new", watching, "Not checked yet"]
+	assert texts[2][:3] == ["Repository: o/empty", "Address: https://github.com/o/empty", watching]
+	assert texts[2][3].startswith("Last fetched: ") and texts[2][4:] == ["No releases"]
+
+
+def test_infoButtonAndMenuShowTheFocusedRow(monkeypatch):
+	FakeInfoDialog.made = []
+	FakeInfoDialog.destroyed = 0
+	monkeypatch.setattr(dialogs, "InfoDialog", FakeInfoDialog)
+	window = Window(FakeHost(threeRepos()))
+	assert window.infoButton.enabled
+	window.list.focused = 1
+	window._afterButton(window._showInfo)
+	assert [title for title, text in FakeInfoDialog.made] == ["Information: beta"]
+	runContext(window, "&Info...")
+	assert len(FakeInfoDialog.made) == 2 and FakeInfoDialog.destroyed == 2
+	window.list.focused = -1
+	window._showInfo()
+	assert len(FakeInfoDialog.made) == 2  # no focused row, nothing to show
+	assert not Window(FakeHost(makeStore())).infoButton.enabled
+
+
+def test_infoLinksAreBuiltFromWhatIsStored():
+	from githubStatMonitor.client import FetchResult
+	store = Store(None)
+	store.setRepos(["o/alpha", "o/bad"])
+	store.applyResult("o/alpha", okResult([
+		dict(release(2, "v2", [asset(21, 5, "my add-on.nvda-addon")]), url="https://github.com/o/alpha/releases/tag/v2"),
+		release(1, "rel/1.0", [asset(11, 9, "a+b.nvda-addon")]),
+	]), 1)
+	failed = FetchResult("error")
+	failed.errorKind = "network"
+	store.applyResult("o/bad", failed, 1)
+	view = store.buildView()
+	key = repoKey("o/alpha")
+	top = dialogs.buildRows(view, "latest", False, "repo")
+	assert dialogs.infoLinks(view, top[0]) == ("https://github.com/o/alpha", None)
+	assert dialogs.infoLinks(view, top[1]) == ("https://github.com/o/bad", None)  # an error row has a page too
+	releases = dialogs.buildRows(view, "latest", False, "repo", (key,))
+	assert dialogs.infoLinks(view, releases[0]) == ("https://github.com/o/alpha/releases/tag/v2", None)
+	# The address stored for a release is used only when it is on GitHub; a slash of a tag stays.
+	assert dialogs.infoLinks(view, releases[1]) == ("https://github.com/o/alpha/releases/tag/rel/1.0", None)
+	first = dialogs.buildRows(view, "latest", False, "repo", (key, 2))
+	assert dialogs.infoLinks(view, first[0]) == (
+		"https://github.com/o/alpha/releases/tag/v2",
+		"https://github.com/o/alpha/releases/download/v2/my%20add-on.nvda-addon",
+	)
+	second = dialogs.buildRows(view, "latest", False, "repo", (key, 1))
+	assert dialogs.infoLinks(view, second[0])[1] == "https://github.com/o/alpha/releases/download/rel/1.0/a%2Bb.nvda-addon"
+	gone = types.SimpleNamespace(repo="o/alpha", kind="asset", releaseId=2, assetId=999)
+	assert dialogs.infoLinks(view, gone) == (None, None)
+	assert dialogs.infoLinks(view, types.SimpleNamespace(repo="x/y", kind="repo", releaseId=None)) == (None, None)
+
+
+def test_openAddressOnlyOpensGitHub(monkeypatch):
+	opened = []
+	monkeypatch.setattr(dialogs.os, "startfile", opened.append, raising=False)
+	assert dialogs.openAddress("https://github.com/o/a") is True
+	for refused in (
+		None, "", "http://github.com/o/a", "file:///C:/x", "C:\\Windows\\notepad.exe",
+		"https://github.com.evil.example/x", "https://example.com/",
+	):
+		assert dialogs.openAddress(refused) is False
+	assert opened == ["https://github.com/o/a"]
+
+	def fail(address):
+		raise OSError("no browser")
+	monkeypatch.setattr(dialogs.os, "startfile", fail, raising=False)
+	assert dialogs.openAddress("https://github.com/o/a") is False and say()[-1] == "Could not open the address"
+
+
+def test_contextMenuOpensGitHubAndStartsDownloadsInTheBrowser(monkeypatch):
+	opened = []
+	monkeypatch.setattr(dialogs.os, "startfile", opened.append, raising=False)
+	window = Window(FakeHost(threeRepos()))
+	window.list.focused = 0
+	runContext(window, "Open on &GitHub\tCtrl+O")
+	assert opened == ["https://github.com/o/alpha"]
+	runContext(window, "&Open\tEnter")
+	runContext(window, "Open on &GitHub\tCtrl+O")
+	assert opened[-1] == "https://github.com/o/alpha/releases/tag/v2"
+	runContext(window, "&Open\tEnter")
+	runContext(window, "&Download file\tEnter")
+	assert opened[-1] == "https://github.com/o/alpha/releases/download/v2/file21.nvda-addon"
+	runContext(window, "Open on &GitHub\tCtrl+O")
+	assert opened[-1] == "https://github.com/o/alpha/releases/tag/v2"
+
+
+def test_infoWindowReceivesTheAddresses(monkeypatch):
+	FakeInfoDialog.links = []
+	monkeypatch.setattr(dialogs, "InfoDialog", FakeInfoDialog)
+	window = Window(FakeHost(threeRepos()))
+	window.list.focused = 0
+	window._showInfo()
+	runContext(window, "&Open\tEnter")
+	runContext(window, "&Open\tEnter")
+	window._showInfo()
+	assert FakeInfoDialog.links == [
+		("https://github.com/o/alpha", None),
+		(
+			"https://github.com/o/alpha/releases/tag/v2",
+			"https://github.com/o/alpha/releases/download/v2/file21.nvda-addon",
+		),
+	]
+
+
+def test_watchItemsInTheContextMenuTurnWhatIsFollowedOnAndOff(monkeypatch):
+	host = FakeHost(threeRepos())
+	window = Window(host)
+	window.list.focused = 1
+	statistics, releases = "Watch download &statistics", "Watch new r&eleases"
+
+	def choose(label):
+		attachMenuFakes(window, monkeypatch, label)
+		window._popupMenu(window._contextEntries(window._focusedRow()), "here")
+		return {item.label: item for item in FakeMenu.made[0].items if item is not None}
+	items = choose(statistics)
+	assert items[statistics].check and items[statistics].checked is True and items[releases].checked is True
+	assert host.store.trackOf("o/beta") == (False, True) and host.changes == 1 and say()[-1] == "Not watching download statistics"
+	assert window.list.focused == 1
+	items = choose(releases)
+	assert items[statistics].checked is False and items[releases].checked is True  # the state the menu showed
+	assert host.store.trackOf("o/beta") == (False, False) and say()[-1] == "Not watching new releases"
+	choose(statistics)
+	assert host.store.trackOf("o/beta") == (True, False) and say()[-1] == "Watching download statistics"
+	assert host.changes == 3
+	# Only for a repository of the top level.
+	window.list.focused = 0
+	window.onKeyDown(FakeKey(wx.WXK_RIGHT))
+	window._toggleWatch("stats")
+	assert host.changes == 3
+
+
+def test_infoShowsWhatIsFollowed():
+	store = threeRepos()
+	store.setTrack("o/alpha", False, True)
+	store.setTrack("o/beta", True, False)
+	store.setTrack("o/gamma", False, False)
+	view = store.buildView()
+	rows = dialogs.buildRows(view, "latest", False, "repo")
+	watching = [dialogs.infoText(view, row, "repo", 100)[1].split("\n")[2] for row in rows]
+	assert watching == ["Watching: New releases only", "Watching: Download statistics only", "Watching: Nothing"]
+
+
+def openFiles(window):
+	window.list.focused = 0
+	window.onKeyDown(FakeKey(wx.WXK_RIGHT))
+	window.onKeyDown(FakeKey(wx.WXK_RIGHT))
+
+
+def test_controlOControlDAndEnterOpenThePageAndDownload(monkeypatch):
+	opened = []
+	monkeypatch.setattr(dialogs.os, "startfile", opened.append, raising=False)
+	window = Window(FakeHost(threeRepos()))
+	window.list.focused = 0
+	key = FakeKey(ord("O"), ctrl=True)
+	window.onKeyDown(key)
+	assert opened == ["https://github.com/o/alpha"] and not key.skipped
+	window.onKeyDown(FakeKey(ord("D"), ctrl=True))
+	assert opened == ["https://github.com/o/alpha"]  # nothing to download on a repository
+	window.onActivated(types.SimpleNamespace(GetIndex=lambda: 0))  # Enter opens a repository
+	assert window._path and opened == ["https://github.com/o/alpha"]
+	window.list.focused = 0
+	window.onActivated(types.SimpleNamespace(GetIndex=lambda: 0))  # and a release
+	assert len(window._path) == 2 and len(opened) == 1
+	window.list.focused = 0
+	window.onKeyDown(FakeKey(ord("D"), ctrl=True))
+	assert opened[-1] == "https://github.com/o/alpha/releases/download/v2/file21.nvda-addon"
+	window.onActivated(types.SimpleNamespace(GetIndex=lambda: 1))  # Enter on a file downloads it
+	assert opened[-1] == "https://github.com/o/alpha/releases/download/v2/file22.nvda-addon"
+	window.onKeyDown(FakeKey(ord("O"), ctrl=True))
+	assert opened[-1] == "https://github.com/o/alpha/releases/tag/v2"
+	other = FakeKey(ord("P"), ctrl=True)
+	window.onKeyDown(other)
+	assert other.skipped and len(opened) == 5
+
+
+def test_sizeColumnAndButtonsFollowTheLevel(monkeypatch):
+	window = Window(FakeHost(threeRepos()))
+	assert window.list.columns == ["Name", "Downloads"] and window.getCellText(0, 2) == ""
+	assert window.openButton.enabled and not window.downloadButton.visible and not window.downloadButton.enabled
+	window.list.focused = 0
+	window.onKeyDown(FakeKey(wx.WXK_RIGHT))
+	assert window.list.columns == ["Name", "Downloads"] and not window.downloadButton.visible
+	window.onKeyDown(FakeKey(wx.WXK_RIGHT))
+	assert window.list.columns == ["Name", "Downloads", "Size"]
+	assert [window.getCellText(0, column) for column in range(3)] == ["file21.nvda-addon", "5", "1000 bytes"]
+	assert window.downloadButton.visible and window.downloadButton.enabled and window.openButton.enabled
+	copied = []
+	monkeypatch.setattr(dialogs.api, "copyToClip", lambda text, notify=False: copied.append(text) or True)
+	window.onCopy(None)
+	assert copied[0].split("\n")[1:] == ["file21.nvda-addon\t5\t1000 bytes", "file22.nvda-addon\t1\t1000 bytes"]
+	window.onKeyDown(FakeKey(wx.WXK_LEFT))
+	assert window.list.columns == ["Name", "Downloads"] and not window.downloadButton.enabled
+	window.onKeyDown(FakeKey(wx.WXK_LEFT))
+	assert window.list.columns == ["Name", "Downloads"] and window._path == ()
+
+
+def test_addOffersTheRepositoryFoundOnTheClipboard(monkeypatch):
+	window = Window(FakeHost(threeRepos()))
+	asked = []
+
+	def ask(title, prompt, value=""):
+		asked.append(value)
+		return None
+	window._ask = ask
+	for clip in ("https://github.com/New/Thing/releases", "not a repository", "O/ALPHA", "  x/y\n", None):
+		monkeypatch.setattr(dialogs.api, "getClipData", lambda clip=clip: clip, raising=False)
+		window._add()
+
+	def failing():
+		raise OSError("no text on the clipboard")
+	monkeypatch.setattr(dialogs.api, "getClipData", failing, raising=False)
+	window._add()
+	assert asked == ["New/Thing", "", "", "x/y", "", ""]  # a repository already listed is not offered again
+	# After a wrong answer the box comes back empty.
+	answers = iter(["nonsense", None])
+	monkeypatch.setattr(dialogs.api, "getClipData", lambda: "a/b", raising=False)
+	asked.clear()
+	window._ask = lambda title, prompt, value="": asked.append(value) or next(answers)
+	monkeypatch.setattr(wx, "MessageBox", lambda *args: None, raising=False)
+	window._add()
+	assert asked == ["a/b", ""]

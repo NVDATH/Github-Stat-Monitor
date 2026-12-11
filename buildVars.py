@@ -8,7 +8,7 @@ def _(x):
 addon_info = {
     # The add-on ID. It cannot change after the first release: users would stop receiving updates.
     "addon_name": "GithubStatMonitor",
-    "addon_version": "0.2.0",
+    "addon_version": "0.8.0",
     # Translators: Summary for this add-on
     "addon_summary": _("GitHub Stat Monitor"),
     # Translators: Long description to be shown for this add-on on add-on information from add-ons manager
@@ -17,10 +17,15 @@ addon_info = {
 Features:
 • Background checks at an interval you choose, from every 5 minutes to every 24 hours, or off. The first one is made about 30 seconds after NVDA starts.
 • Two commands without default shortcuts, to assign in the Input Gestures dialog: check now (with a progress beep) and show the results. Press the second one twice quickly to open the window even when nothing changed.
-• One window for the results and for the repositories. It works like folders: open a repository to see its releases and a release to see its files. The title tells what is listed and shows totals, and the status bar shows how many GitHub requests were used.
+• One window for the results and for the repositories. It works like folders: open a repository to see its releases and a release to see its files. The title shows when the data was fetched or the totals, the label of the list says what is listed, and the status bar shows how many GitHub requests were used.
 • Show the downloads of the latest release or the total of all releases, list all repositories or only those that changed since you last viewed them, sort them by downloads or by new downloads, and optionally see the change as 12 (+3).
 • Refresh one repository (F5) or all of them (Ctrl+F5) without leaving the window.
-• Add repositories by owner/name or by pasting their address, rename them (F2), remove them (Delete) and put them in the order you like (Ctrl+Up and Ctrl+Down)."""),
+• Add repositories by owner/name or by pasting their address, rename them (F2), remove them (Delete) and put them in the order you like (Ctrl+Up and Ctrl+Down).
+• The same actions, the most used first, are in the context menu of the list (Applications key or Shift+F10), with two check items to choose for each repository whether to follow its download statistics, its new releases, or both.
+• An Info window for the focused repository, release or file: when a release was published and where, the size of a file, when a repository was last fetched, and the list of its releases with their dates and downloads.
+• Optional alerts for new releases of your repositories, spoken or as a dialog that asks whether to see the details, for all releases, stable ones only or pre-releases only. They use the same checks, so they need no extra request to GitHub.
+• Open the GitHub page of a repository, a release or a file in your web browser (Ctrl+O), and start the download of a file there (Ctrl+D, or Enter on a file), from buttons, the context menu or the Info window.
+• Add fills in the repository you copied, when the clipboard holds one, and the list of files shows their sizes."""),
     "addon_author": "NVDA_TH <nvdainth@gmail.com>, assisted by A.I.",
     "addon_url": "https://github.com/NVDATH/github-stat-monitor",
     "addon_docFileName": "readme.html",
@@ -33,12 +38,10 @@ Features:
     # Do not edit by hand; edit changelog.md instead and re-run the sync script.
     "addon_changelog": _(
         # CHANGELOG-START
-        """* First version.
-* Background checks at a chosen interval, and a command to check now with a progress beep.
-* A results window that works like folders: open a repository to see its releases, and a release to see its files.
-* Refresh one repository or all of them from the results window, and see in its status bar how many GitHub requests are left.
-* Settings for the interval, latest or total downloads, changed-only listing, name format and announcements.
-* A repository manager, also available as a command, to add, edit, rename, reorder and remove repositories."""
+        """* What is followed for a repository is chosen with two check items in the context menu, "Watch download statistics" and "Watch new releases", instead of a dialog.
+* "Open on GitHub" has a button and the shortcut Ctrl+O. "Download file" has a button and the shortcut Ctrl+D, and Enter on a file downloads it.
+* Add... fills in the repository you copied, when the clipboard holds a repository address or owner/name that is not in the list yet.
+* The list of the files of a release has a Size column."""
         # CHANGELOG-END
     ),
 }

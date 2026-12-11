@@ -42,6 +42,7 @@ class FakeConf(dict):
 		section = self[key] = {
 			"interval": 60, "mode": "latest", "listed": "all", "nameFormat": "repo",
 			"announce": "off", "markSeenOnClose": True, "showChange": False, "sort": "manual",
+			"newRelease": "off", "releaseKinds": "all",
 		}
 		return section
 
@@ -103,7 +104,7 @@ def install(configPath="."):
 	conf = FakeConf()
 	_module("config", conf=conf, post_configProfileSwitch=FakeAction())
 	_module("globalVars", appArgs=types.SimpleNamespace(configPath=configPath))
-	_module("api", copyToClip=lambda text, notify=False: True)
+	_module("api", copyToClip=lambda text, notify=False: True, getClipData=lambda: "")
 	_module("logHandler", log=types.SimpleNamespace(
 		error=lambda *a, **k: None, warning=lambda *a, **k: None,
 		debugWarning=lambda *a, **k: None, info=lambda *a, **k: None,

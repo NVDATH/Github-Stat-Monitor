@@ -16,12 +16,15 @@ import queueHandler
 import scriptHandler
 import tones
 import ui
+import wx
 from logHandler import log
 
 from . import settings
-from .dialogs import GithubStatMonitorSettingsPanel, ResultsDialog, errorText
+from .dialogs import (
+	GithubStatMonitorSettingsPanel, InfoDialog, ResultsDialog, errorText, infoLinks, infoText,
+)
 from .monitor import Monitor
-from .rows import buildRows, shownName
+from .rows import Row, buildRows, shownName
 from .store import Store
 
 addonHandler.initTranslation()
@@ -68,6 +71,9 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		self._manualDone = None
 		self._focusGuard = None
 		self._intervalSeconds = 0
+		# Releases waiting for a dialog, and whether the dialogs are being shown.
+		self._pendingAlerts = []
+		self._alertOpen = False
 		settings.registerConfig()
 		self.store = Store(os.path.join(globalVars.appArgs.configPath, "githubStatMonitor.json"))
 		self.store.load()
@@ -86,6 +92,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 
 	def terminate(self):
 		self._terminated = True
+		self._pendingAlerts = []
 		try:
 			config.post_configProfileSwitch.unregister(self._applySettings)
 		except Exception:
@@ -216,6 +223,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 			ui.message(self._manualSummary(result))
 		elif result.changed:
 			self._announceBackgroundChanges(result)
+		self._alertNewReleases(result)
 
 	def problemText(self, result):
 		"""What to say when a check was refused or failed for every repository, else None."""
@@ -260,6 +268,87 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		elif how == "beep":
 			tones.beep(880, 60)
 			tones.beep(1100, 60)
+
+	# New releases
+
+	def _releaseText(self, item):
+		"""A release of an alert, like "yt-tts v1.2" or "yt-tts v1.3-beta (pre-release)"."""
+		name, releaseId, tag, prerelease = item
+		text = "%s %s" % (shownName(name, self.store.aliasOf(name), settings.get("nameFormat")), tag)
+		if prerelease:
+			text += " " + _("(pre-release)")
+		return text
+
+	def _alertNewReleases(self, result):
+		"""Tell about the releases that were not there at the previous fetch, as the settings say."""
+		if not result.newReleases:
+			return
+		how = settings.get("newRelease")
+		if how == "off":
+			return
+		kinds = settings.get("releaseKinds")
+		items = [item for item in result.newReleases if settings.isWantedRelease(kinds, item[3])]
+		if not items:
+			return
+		if how == "speech":
+			# Translators: Spoken when a check found new releases. {releases} lists them, such as "yt-tts v1.2".
+			ui.message(_("New release: {releases}").format(releases=", ".join(self._releaseText(item) for item in items)))
+			return
+		self._pendingAlerts.extend(items)
+		if not self._alertOpen:
+			# Not from the stack of the check: the dialogs are modal.
+			wx.CallAfter(self._showNextAlert)
+
+	def _showNextAlert(self):
+		"""Ask about the waiting releases one after the other. Releases found meanwhile join the line."""
+		if self._alertOpen or self._terminated:
+			return
+		self._alertOpen = True
+		try:
+			while self._pendingAlerts and not self._terminated:
+				self._askAboutRelease(self._pendingAlerts.pop(0))
+		finally:
+			self._alertOpen = False
+
+	def _askAboutRelease(self, item):
+		gui.mainFrame.prePopup()
+		try:
+			dialog = wx.MessageDialog(
+				gui.mainFrame,
+				# Translators: Message of the dialog about a new release. {release} is the repository and the release,
+				# such as "yt-tts v1.2". The answers are Yes and No.
+				_("New release: {release}\n\nShow its details?").format(release=self._releaseText(item)),
+				# Translators: Title of the dialog about a new release.
+				_("GitHub Stat Monitor: new release"),
+				wx.YES_NO | wx.YES_DEFAULT | wx.ICON_INFORMATION,
+			)
+			try:
+				answer = dialog.ShowModal()
+			finally:
+				dialog.Destroy()
+		finally:
+			gui.mainFrame.postPopup()
+		if answer == wx.ID_YES:
+			self._showReleaseInfo(item[0], item[1])
+
+	def _showReleaseInfo(self, name, releaseId):
+		row = Row("release", "", name, "", releaseId=releaseId)
+		view = self.store.buildView()
+		info = infoText(view, row, settings.get("nameFormat"), time.time())
+		if info is None:
+			# Translators: Spoken when the details of a release are asked for but the add-on does not have them any more.
+			ui.message(_("The details of this release are not available"))
+			return
+		gui.mainFrame.prePopup()
+		try:
+			address, download = infoLinks(view, row)
+			dialog = InfoDialog(gui.mainFrame, info[0], info[1], address, download)
+			try:
+				dialog.ShowModal()
+			finally:
+				dialog.Destroy()
+		finally:
+			gui.mainFrame.postPopup()
 
 	# Results
 

@@ -313,3 +313,102 @@ def test_removedRepositoryIsNotRevivedByALateResult():
 	store.setRepos(["owner/beta-for-nvda"])
 	assert store.applyResult("Owner/alpha", okResult(v1()), 1) is False
 	assert not store.hasAnyData()
+
+
+def test_viewsAndRowsCarryWhatWasFetchedButNotListed():
+	store = makeStore()
+	store.applyResult("Owner/alpha", okResult(v1()), 77)
+	view = store.buildView()
+	repo = view.views[0]
+	assert repo.fetched == 77 and view.views[1].fetched == 0
+	first = repo.releases[0]
+	assert first.published == "2026-01-01T00:00:00Z" and first.url == "https://example.invalid/v1.0"
+	assert [asset.size for asset in first.assets] == [1000, 1000]
+	key = repoKey("Owner/alpha")
+	top = rowsModule.buildRows(view, "latest", False, "repo")
+	assert (top[0].releaseId, top[0].assetId) == (None, None)
+	releases = rowsModule.buildRows(view, "latest", False, "repo", (key,))
+	assert (releases[0].releaseId, releases[0].assetId) == (10, None)
+	files = rowsModule.buildRows(view, "latest", False, "repo", (key, 10))
+	assert [(row.releaseId, row.assetId) for row in files] == [(10, 100), (10, 101)]
+
+
+def test_releaseIdsOfAStoredRepository():
+	store = makeStore()
+	assert store.releaseIds("Owner/alpha") is None
+	store.applyResult("Owner/alpha", okResult([release(11, "v1.1", [asset(110, 1)])] + v1()), 1)
+	assert store.releaseIds("OWNER/ALPHA") == {10, 11} and store.releaseIds("owner/beta-for-nvda") is None
+
+
+def test_followingOnlySomeUpdatesOfARepository():
+	store = makeStore()
+	store.applyResult("Owner/alpha", okResult(v1()), 1)
+	assert store.trackOf("OWNER/ALPHA") == (True, True)
+	# Only the new releases: more downloads are neither a change nor shown as one.
+	store.setTrack("Owner/alpha", False, True)
+	assert store.trackOf("owner/alpha") == (False, True)
+	more = [release(10, "v1.0", [asset(100, 9), asset(101, 2)])]
+	assert store.applyResult("Owner/alpha", okResult(more), 2) is False
+	view = store.buildView()
+	repo = view.views[0]
+	assert repo.watchStats is False and repo.watchReleases is True
+	assert repo.latest.count == 11 and repo.latest.delta == 0 and repo.totalDelta == 0 and not repo.changedLatest
+	listed = rowsModule.buildRows(view, "latest", True, "repo")
+	assert [row.repo for row in listed] == ["owner/beta-for-nvda"]  # only the one without data stays
+	newer = [release(11, "v1.1", [asset(110, 0)])] + more
+	assert store.applyResult("Owner/alpha", okResult(newer), 3) is True
+	repo = store.buildView().views[0]
+	assert repo.latest.isNew and repo.changedLatest and repo.latest.delta == 0
+	# Only the statistics: a new release is not marked, but its downloads count.
+	store.setTrack("Owner/alpha", True, False)
+	grown = [release(12, "v1.2", [asset(120, 4)])] + newer
+	store.applyResult("Owner/alpha", okResult(grown), 4)
+	repo = store.buildView().views[0]
+	assert not any(item.isNew for item in repo.releases) and repo.latest.delta == 4
+	# Nothing followed, and back to everything: the default leaves no entry behind.
+	store.setTrack("Owner/alpha", False, False)
+	assert store.trackOf("Owner/alpha") == (False, False)
+	store.setTrack("Owner/alpha", True, True)
+	assert store.trackOf("Owner/alpha") == (True, True) and store._track == {}
+
+
+def test_watchChoicesArePersistedAndFollowTheirRepository(tmp_path):
+	store = makeStore(tmp_path)
+	store.setTrack("Owner/alpha", False, True)
+	store.setTrack("owner/beta-for-nvda", True, False)
+	store.save()
+	copy = Store(store._path)
+	copy.load()
+	assert copy.trackOf("OWNER/alpha") == (False, True) and copy.trackOf("owner/beta-for-nvda") == (True, False)
+	copy.setEntries([("owner/beta-for-nvda", ""), ("x/y", "")])
+	assert copy.trackOf("owner/alpha") == (True, True) and copy.trackOf("owner/beta-for-nvda") == (True, False)
+	saved = json.load(open(store._path, encoding="utf-8"))
+	assert saved["track"] == {
+		"owner/alpha": {"stats": False, "releases": True},
+		"owner/beta-for-nvda": {"stats": True, "releases": False},
+	}
+
+
+def test_damagedWatchChoicesAreIgnored(tmp_path):
+	path = tmp_path / "s.json"
+	path.write_text(json.dumps({
+		"repos": ["a/b", "e/f"], "data": {},
+		"track": {"A/B": {"stats": "no"}, "c/d": 5, "e/f": {"stats": False}, "g/h": {"stats": True, "releases": True}},
+	}), encoding="utf-8")
+	store = Store(str(path))
+	store.load()
+	assert store.loadError is None
+	assert store.trackOf("a/b") == (True, True) and store.trackOf("c/d") == (True, True)
+	assert store.trackOf("E/F") == (False, True) and store.trackOf("g/h") == (True, True)
+	path.write_text(json.dumps({"repos": ["a/b"], "data": {}, "track": []}), encoding="utf-8")
+	other = Store(str(path))
+	other.load()
+	assert other.loadError is None and other.trackOf("a/b") == (True, True)
+
+
+def test_fileRowsCarryTheirSize():
+	view = twoRepoView()
+	key = repoKey("Owner/alpha")
+	files = rowsModule.buildRows(view, "latest", False, "repo", (key, 11))
+	assert [row.size for row in files] == [1000, 1000]
+	assert [row.size for row in rowsModule.buildRows(view, "latest", False, "repo", (key,))] == [0, 0]

@@ -1,8 +1,11 @@
 # -*- coding: UTF-8 -*-
 # GitHub Stat Monitor: the statistics window (results and repository management) and the settings panel.
 
+import calendar
 import functools
+import os
 import time
+import urllib.parse
 
 import addonHandler
 import api
@@ -16,7 +19,7 @@ from logHandler import log
 
 from . import settings
 from .client import parseRepo
-from .rows import buildRows, keyOfPath, levelInfo
+from .rows import buildRows, keyOfPath, levelInfo, shownName
 from .store import repoKey
 
 addonHandler.initTranslation()
@@ -139,34 +142,21 @@ def formatRow(row, showChange=False):
 	return (_clip(name), _clip(downloads))
 
 
-def levelTitle(view, path, nameStyle, onlyChanged=False, hasRows=True):
+def levelTitle(view, path, nameStyle):
 	"""Title of the results window for the level that path leads to."""
 	info = levelInfo(view, path, nameStyle)
 	if info is None:
 		if not view.views:
 			# Translators: Title of the results window when no repository was added.
 			return _("GitHub Stat Monitor, no repositories")
-		if not onlyChanged:
-			# Translators: Part of the title of the results window: every repository is listed.
-			listed = _("all repositories")
-		elif hasRows:
-			# Translators: Part of the title of the results window: only the repositories that changed since
-			# they were last viewed are listed.
-			listed = _("changed only")
-		else:
-			# Translators: Part of the title of the results window: nothing changed since last viewed, so
-			# nothing is listed.
-			listed = _("no changes")
 		if view.lastCheck:
-			# Translators: Part of the title of the results window. {age} says how long ago the data was
-			# fetched, such as "5 min ago".
-			checked = _("checked {age}").format(age=formatAge(max(0, time.time() - view.lastCheck)))
-		else:
-			# Translators: Part of the title of the results window when nothing was fetched yet.
-			checked = _("not checked yet")
-		# Translators: Title of the results window. {listed} says which repositories are listed and
-		# {checked} says when the data was fetched.
-		return _("GitHub Stat Monitor, {listed}, {checked}").format(listed=listed, checked=checked)
+			# Translators: Title of the results window. {age} says how long ago the data was fetched,
+			# such as "5 min ago".
+			return _("GitHub Stat Monitor, checked {age}").format(
+				age=formatAge(max(0, time.time() - view.lastCheck)),
+			)
+		# Translators: Title of the results window when nothing was fetched yet.
+		return _("GitHub Stat Monitor, not checked yet")
 	if info["tag"] is None:
 		# Translators: Title of the results window inside a repository. {name} is the repository,
 		# {total} is the number of downloads of all its releases.
@@ -176,16 +166,322 @@ def levelTitle(view, path, nameStyle, onlyChanged=False, hasRows=True):
 	return _("{name}, {tag}, total {total}").format(name=info["name"], tag=info["tag"], total=info["total"])
 
 
-def levelLabel(path):
-	"""Label of the list for the level that path leads to."""
+def levelLabel(path, onlyChanged=False):
+	"""Label of the list for the level that path leads to. At the top it says which repositories are listed."""
 	if not path:
-		# Translators: Label of the list in the results window, at the top level.
-		return _("Repositories:")
+		if onlyChanged:
+			# Translators: Label of the list in the results window, at the top level, when only the
+			# repositories that changed since they were last viewed are listed.
+			return _("Changed repositories:")
+		# Translators: Label of the list in the results window, at the top level, when every repository is listed.
+		return _("All repositories:")
 	if len(path) == 1:
 		# Translators: Label of the list in the results window, inside a repository.
 		return _("Releases:")
 	# Translators: Label of the list in the results window, inside a release.
 	return _("Files:")
+
+
+def parsePublished(text):
+	"""Seconds since the epoch of a time such as 2026-03-01T10:00:00Z, or None when it is not one."""
+	try:
+		return calendar.timegm(time.strptime(text, "%Y-%m-%dT%H:%M:%SZ"))
+	except (TypeError, ValueError):
+		return None
+
+
+def publishedText(text, now):
+	"""A release time as "2026-03-01 10:00 UTC (12 d ago)", or "" when it is not known."""
+	when = parsePublished(text)
+	if when is None:
+		return ""
+	return "%s (%s)" % (
+		time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(when)), formatAge(max(0, now - when)),
+	)
+
+
+def _dateOf(text):
+	when = parsePublished(text)
+	return "" if when is None else time.strftime("%Y-%m-%d", time.gmtime(when))
+
+
+def formatSize(size):
+	if size < 1024:
+		# Translators: A file size. {count} is a number of bytes.
+		return _("{count} bytes").format(count=size)
+	value = float(size)
+	for unit in ("KB", "MB", "GB"):
+		value /= 1024
+		if value < 1024 or unit == "GB":
+			break
+	return "%.1f %s" % (value, unit)
+
+
+def countText(count, delta, isNew):
+	"""Downloads with the change since last viewed, like "12 (+3)". The information window always shows it."""
+	change = deltaText(delta, isNew)
+	return "%d %s" % (count, change) if change else str(count)
+
+
+def _field(label, value):
+	# Translators: One line of the information window. {label} names a value, such as "Size", and {value} is the value.
+	return _("{label}: {value}").format(label=label, value=value)
+
+
+def _releaseName(release):
+	if release.prerelease:
+		return release.tag + " " + _("(pre-release)")
+	return release.tag
+
+
+def _releaseTitle(release, now):
+	"""The release and when it was published, like "v1.2, 2026-03-01 10:00 UTC (12 d ago)"."""
+	stamp = publishedText(release.published, now)
+	return "%s, %s" % (_releaseName(release), stamp) if stamp else _releaseName(release)
+
+
+def _releaseFields(release, now):
+	"""The lines about when a release was published and where it is, when known."""
+	lines = []
+	stamp = publishedText(release.published, now)
+	if stamp:
+		# Translators: Label in the information window, before the time a release was published.
+		lines.append(_field(_("Published"), stamp))
+	if release.url:
+		# Translators: Label in the information window, before the web address of a repository or a release.
+		lines.append(_field(_("Address"), release.url))
+	return lines
+
+
+def _watchText(stats, releases):
+	if stats and releases:
+		# Translators: Shown in the information window of a repository: both its download statistics and its new releases are followed.
+		return _("Download statistics and new releases")
+	if stats:
+		# Translators: Shown in the information window of a repository: only its download statistics are followed.
+		return _("Download statistics only")
+	if releases:
+		# Translators: Shown in the information window of a repository: only its new releases are followed.
+		return _("New releases only")
+	# Translators: Shown in the information window of a repository: nothing is followed.
+	return _("Nothing")
+
+
+def _repoInfo(repo, now):
+	lines = [
+		# Translators: Label in the information window, before the name of a repository.
+		_field(_("Repository"), repo.name),
+		_field(_("Address"), "https://github.com/" + repo.name),
+		# Translators: Label in the information window, before what is followed for a repository.
+		_field(_("Watching"), _watchText(repo.watchStats, repo.watchReleases)),
+	]
+	if repo.error:
+		# Translators: Label in the information window, before what went wrong at the last check.
+		lines.append(_field(_("Last problem"), errorText(repo.error.get("kind"), repo.error.get("detail", ""))))
+	if not repo.hasData:
+		if not repo.error:
+			lines.append(_("Not checked yet"))
+		return lines
+	if repo.fetched:
+		# Translators: Label in the information window, before how long ago the repository was fetched.
+		lines.append(_field(_("Last fetched"), formatAge(max(0, now - repo.fetched))))
+	if not repo.releases:
+		lines.append(_("No releases"))
+		return lines
+	# Translators: Label in the information window, before the number of releases of a repository.
+	lines.append(_field(_("Releases"), str(len(repo.releases))))
+	# Translators: Label in the information window, before the downloads of all releases together.
+	lines.append(_field(_("Downloads of all releases"), countText(repo.total, repo.totalDelta, False)))
+	latest = repo.latest
+	if latest is not None:
+		# Translators: Label in the information window, before the newest release that is not a pre-release.
+		lines.append(_field(_("Latest release"), _releaseTitle(latest, now)))
+		# Translators: Label in the information window, before the downloads of the latest release.
+		lines.append(_field(
+			_("Downloads of the latest release"), countText(latest.count, latest.delta, latest.isNew),
+		))
+	lines.append("")
+	lines.append(_("Releases:"))
+	for release in repo.releases:
+		# Translators: One release in the list of the information window of a repository. {name} is the release
+		# such as v1.2, {date} is when it was published such as 2026-03-01 ("?" when not known), {downloads} is the
+		# number of downloads, which may be followed by the change since last viewed.
+		lines.append(_("{name}, {date}, downloads: {downloads}").format(
+			name=_releaseName(release), date=_dateOf(release.published) or "?",
+			downloads=countText(release.count, release.delta, release.isNew),
+		))
+	return lines
+
+
+def _releaseInfo(repo, release, now):
+	lines = [
+		_field(_("Repository"), repo.name),
+		# Translators: Label in the information window, before the name of a release such as v1.2.
+		_field(_("Release"), _releaseName(release)),
+	]
+	lines.extend(_releaseFields(release, now))
+	lines.append(_field(_("Downloads"), countText(release.count, release.delta, release.isNew)))
+	lines.append("")
+	lines.append(_("Files:"))
+	if not release.assets:
+		# Translators: Shown in the information window of a release that has no files.
+		lines.append(_("No files"))
+	for asset in release.assets:
+		# Translators: One file in the list of the information window of a release. {name} is the file name,
+		# {size} is its size such as 1.2 MB, {downloads} is the number of downloads, which may be followed by
+		# the change since last viewed.
+		lines.append(_("{name}, {size}, downloads: {downloads}").format(
+			name=asset.name, size=formatSize(asset.size), downloads=countText(asset.count, asset.delta, False),
+		))
+	return lines
+
+
+def _assetInfo(repo, release, asset, now):
+	lines = [
+		_field(_("Repository"), repo.name),
+		_field(_("Name"), asset.name),
+		# Translators: Label in the information window, before the size of a file.
+		_field(_("Size"), formatSize(asset.size)),
+		_field(_("Downloads"), countText(asset.count, asset.delta, False)),
+		_field(_("Release"), _releaseName(release)),
+	]
+	lines.extend(_releaseFields(release, now))
+	return lines
+
+
+GITHUB = "https://github.com/"
+
+
+def _find(view, row):
+	"""(repository, release, file) of a row of the results list, the last two None where the row has none.
+
+	None when the data of the row is gone.
+	"""
+	repo = next((item for item in view.views if item.name == row.repo), None)
+	if repo is None:
+		return None
+	release = None
+	if row.releaseId is not None:
+		release = next((item for item in repo.releases if item.id == row.releaseId), None)
+	asset = None
+	if row.kind == "asset" and release is not None:
+		asset = next((item for item in release.assets if item.id == row.assetId), None)
+	return repo, release, asset
+
+
+def _releasePage(page, release):
+	if release.url.startswith(GITHUB):
+		return release.url
+	return "%s/releases/tag/%s" % (page, urllib.parse.quote(release.tag, safe="/"))
+
+
+def infoLinks(view, row):
+	"""(address, download) of a row: its page on GitHub and, for a file, the address that downloads it.
+
+	Built from what is stored, without a request. None where there is none.
+	"""
+	found = _find(view, row)
+	if found is None:
+		return (None, None)
+	repo, release, asset = found
+	page = GITHUB + repo.name
+	if row.kind == "asset":
+		if asset is None:
+			return (None, None)
+		download = "%s/releases/download/%s/%s" % (
+			page, urllib.parse.quote(release.tag, safe="/"), urllib.parse.quote(asset.name, safe=""),
+		)
+		return (_releasePage(page, release), download)
+	if row.kind == "release":
+		if release is None:
+			return (None, None)
+		return (_releasePage(page, release), None)
+	return (page, None)
+
+
+def openAddress(address):
+	"""Open a GitHub address in the default web browser. Anything else is refused: the address comes from stored data."""
+	if not address or not address.startswith(GITHUB):
+		return False
+	try:
+		os.startfile(address)
+	except OSError:
+		log.warning("GithubStatMonitor: could not open an address", exc_info=True)
+		# Translators: Spoken when the web browser could not be started to open an address.
+		ui.message(_("Could not open the address"))
+		return False
+	return True
+
+
+def infoText(view, row, nameStyle, now):
+	"""(title, text) about a row of the results list, from the data already fetched, or None when there is none."""
+	found = _find(view, row)
+	if found is None:
+		return None
+	repo, release, asset = found
+	name = shownName(repo.name, repo.alias, nameStyle)
+	if row.kind == "asset":
+		if asset is None:
+			return None
+		subject, lines = asset.name, _assetInfo(repo, release, asset, now)
+	elif row.kind == "release":
+		if release is None:
+			return None
+		subject, lines = "%s, %s" % (name, release.tag), _releaseInfo(repo, release, now)
+	else:
+		subject, lines = name, _repoInfo(repo, now)
+	# Translators: Title of the information window. {subject} is a repository, a release or a file.
+	return (_("Information: {subject}").format(subject=subject), "\n".join(lines))
+
+
+class InfoDialog(wx.Dialog):
+	"""Read-only text about one row of the results list, with a button to copy it.
+
+	A window of its own and not ui.browseableMessage: that one is not modal, so it could not be reached from
+	the results window when this is opened modally from the settings, and it differs between NVDA versions.
+	"""
+
+	def __init__(self, parent, title, text, address=None, download=None):
+		super().__init__(parent, title=title, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+		self._text = text
+		self._address = address
+		self._download = download
+		mainSizer = wx.BoxSizer(wx.VERTICAL)
+		# Translators: Label of the read-only text in the information window.
+		label = wx.StaticText(self, label=_("&Information:"))
+		mainSizer.Add(label, flag=wx.LEFT | wx.RIGHT | wx.TOP, border=8)
+		self.textCtrl = wx.TextCtrl(
+			self, value=text, style=wx.TE_MULTILINE | wx.TE_READONLY, size=self.FromDIP(wx.Size(560, 320)),
+		)
+		mainSizer.Add(self.textCtrl, proportion=1, flag=wx.EXPAND | wx.ALL, border=8)
+		buttons = wx.BoxSizer(wx.HORIZONTAL)
+		if address:
+			# Translators: Button in the information window that opens the page of what it is about on GitHub, in the web browser.
+			self.webButton = wx.Button(self, label=_("Open on &GitHub"))
+			self.webButton.Bind(wx.EVT_BUTTON, lambda evt: openAddress(self._address))
+			buttons.Add(self.webButton, flag=wx.RIGHT, border=8)
+		if download:
+			# Translators: Button in the information window that starts the download of the file, in the web browser.
+			self.downloadButton = wx.Button(self, label=_("&Download file"))
+			self.downloadButton.Bind(wx.EVT_BUTTON, lambda evt: openAddress(self._download))
+			buttons.Add(self.downloadButton, flag=wx.RIGHT, border=8)
+		self.copyButton = wx.Button(self, label=_("&Copy"))
+		self.closeButton = wx.Button(self, id=wx.ID_CLOSE, label=_("C&lose"))
+		buttons.Add(self.copyButton, flag=wx.RIGHT, border=8)
+		buttons.Add(self.closeButton)
+		mainSizer.Add(buttons, flag=wx.ALIGN_RIGHT | wx.ALL, border=8)
+		self.SetSizerAndFit(mainSizer)
+		self.SetEscapeId(wx.ID_CLOSE)
+		self.copyButton.Bind(wx.EVT_BUTTON, self.onCopy)
+		self.closeButton.Bind(wx.EVT_BUTTON, lambda evt: self.EndModal(wx.ID_CLOSE))
+		# Focus is given once, before the window is shown.
+		self.textCtrl.SetInsertionPoint(0)
+		self.textCtrl.SetFocus()
+
+	def onCopy(self, evt):
+		if api.copyToClip(self._text):
+			ui.message(_("Copied"))
+		self.textCtrl.SetFocus()
 
 
 class _VirtualList(wx.ListCtrl):
@@ -227,7 +523,7 @@ class ResultsDialog(wx.Dialog):
 		self.SetTitle(self._title())
 
 		mainSizer = wx.BoxSizer(wx.VERTICAL)
-		self.label = wx.StaticText(self, label=levelLabel(self._path))
+		self.label = wx.StaticText(self, label=levelLabel(self._path, self._onlyChanged))
 		mainSizer.Add(self.label, flag=wx.LEFT | wx.RIGHT | wx.TOP, border=8)
 		self.list = _VirtualList(
 			self, self,
@@ -242,22 +538,28 @@ class ResultsDialog(wx.Dialog):
 
 		buttons = wx.BoxSizer(wx.HORIZONTAL)
 		# Translators: Button in the results window that adds a repository.
-		self.addButton = wx.Button(self, label=_("A&dd..."))
+		self.addButton = wx.Button(self, label=_("&Add..."))
 		# Translators: Button in the results window that fetches again the repository of the focused row.
 		self.refreshButton = wx.Button(self, label=_("&Refresh repository"))
 		# Translators: Button in the results window that fetches again every repository.
-		self.refreshAllButton = wx.Button(self, label=_("Refresh &all"))
+		self.refreshAllButton = wx.Button(self, label=_("Re&fresh all"))
 		# The label of this button says what it does now; see _updateControls.
 		self.toggleButton = wx.Button(self)
 		# Translators: Button in the results window that opens a menu to choose the order of the repositories.
 		self.sortButton = wx.Button(self, label=_("Sor&t..."))
+		# Translators: Button in the results window that shows what is known about the focused row.
+		self.infoButton = wx.Button(self, label=_("&Info..."))
+		# Translators: Button in the results window that opens the page of the focused row on GitHub, in the web browser.
+		self.openButton = wx.Button(self, label=_("Open on &GitHub"))
+		# Translators: Button in the results window that starts the download of the focused file, in the web browser.
+		self.downloadButton = wx.Button(self, label=_("&Download file"))
 		# Translators: Button in the results window that copies the visible rows as text.
 		self.copyButton = wx.Button(self, label=_("&Copy"))
 		# Translators: Button in the results window that closes it.
 		self.closeButton = wx.Button(self, id=wx.ID_CLOSE, label=_("C&lose"))
 		for button in (
 			self.addButton, self.refreshButton, self.refreshAllButton, self.toggleButton, self.sortButton,
-			self.copyButton,
+			self.infoButton, self.openButton, self.downloadButton, self.copyButton,
 		):
 			buttons.Add(button, flag=wx.RIGHT, border=8)
 		buttons.Add(self.closeButton)
@@ -272,12 +574,16 @@ class ResultsDialog(wx.Dialog):
 
 		self.list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self.onActivated)
 		self.list.Bind(wx.EVT_KEY_DOWN, self.onKeyDown)
+		self.list.Bind(wx.EVT_CONTEXT_MENU, self.onContextMenu)
 		self.Bind(wx.EVT_CHAR_HOOK, self.onCharHook)
 		self.addButton.Bind(wx.EVT_BUTTON, lambda evt: self._afterButton(self._add))
 		self.refreshButton.Bind(wx.EVT_BUTTON, lambda evt: self._afterButton(self._refreshFocused))
 		self.refreshAllButton.Bind(wx.EVT_BUTTON, lambda evt: self._afterButton(self._refreshAll))
 		self.toggleButton.Bind(wx.EVT_BUTTON, lambda evt: self._afterButton(self._toggleListed))
 		self.sortButton.Bind(wx.EVT_BUTTON, self.onSort)
+		self.infoButton.Bind(wx.EVT_BUTTON, lambda evt: self._afterButton(self._showInfo))
+		self.openButton.Bind(wx.EVT_BUTTON, lambda evt: self._afterButton(self._openOnGitHub))
+		self.downloadButton.Bind(wx.EVT_BUTTON, lambda evt: self._afterButton(self._downloadFile))
 		self.copyButton.Bind(wx.EVT_BUTTON, self.onCopy)
 		self.closeButton.Bind(wx.EVT_BUTTON, lambda evt: self.Close())
 		self.Bind(wx.EVT_CLOSE, self.onClose)
@@ -299,12 +605,12 @@ class ResultsDialog(wx.Dialog):
 		)
 
 	def _title(self):
-		return levelTitle(
-			self._view, self._path, self._nameStyle, self._onlyChanged, bool(getattr(self, "rows", True)),
-		)
+		return levelTitle(self._view, self._path, self._nameStyle)
 
 	def getCellText(self, item, column):
 		try:
+			if column == 2:
+				return self._sizeText(self.rows[item])
 			cells = self._cache.get(item)
 			if cells is None:
 				cells = self._cache[item] = formatRow(self.rows[item], self._showChange)
@@ -315,6 +621,22 @@ class ResultsDialog(wx.Dialog):
 	def _focusedRow(self):
 		index = self.list.GetFocusedItem()
 		return self.rows[index] if 0 <= index < len(self.rows) else None
+
+	def _sizeText(self, row):
+		return formatSize(row.size) if row.kind == "asset" else ""
+
+	def _updateColumns(self):
+		"""The list has a column for the size only where files are listed."""
+		wanted = len(self._path) == 2
+		if wanted and self.list.GetColumnCount() == 2:
+			self.list.SetColumnWidth(0, self.FromDIP(300))
+			self.list.SetColumnWidth(1, self.FromDIP(160))
+			# Translators: Column header in the results list.
+			self.list.InsertColumn(2, _("Size"), width=self.FromDIP(120))
+		elif not wanted and self.list.GetColumnCount() > 2:
+			self.list.DeleteColumn(2)
+			self.list.SetColumnWidth(0, self.FromDIP(380))
+			self.list.SetColumnWidth(1, self.FromDIP(200))
 
 	def _render(self, focusKey=None):
 		"""Show the rows of the current level again, focusing the row with focusKey, else the first."""
@@ -327,13 +649,14 @@ class ResultsDialog(wx.Dialog):
 			self._path = ()
 			self.rows = self._buildRows()
 		self._cache.clear()
+		self._updateColumns()
 		self.SetTitle(self._title())
-		self.label.SetLabel(levelLabel(self._path))
+		self.label.SetLabel(levelLabel(self._path, self._onlyChanged))
 		self._updateControls()
 		self.list.SetItemCount(len(self.rows))
 		if not self.rows:
 			self._focusEmpty()
-			ui.message(self.GetTitle())
+			ui.message(self._emptyText())
 			return
 		self.list.RefreshItems(0, len(self.rows) - 1)
 		index = 0
@@ -342,6 +665,14 @@ class ResultsDialog(wx.Dialog):
 				index = position
 				break
 		self._focusRow(index)
+
+	def _emptyText(self):
+		"""What to say when nothing is listed."""
+		if self._onlyChanged and self._view.views and not self._path:
+			# Translators: Spoken when the results window lists only the changed repositories and none changed
+			# since they were last viewed.
+			return _("No changes since last viewed")
+		return self.GetTitle()
 
 	def _focusRow(self, index, clear=False):
 		if clear:
@@ -388,6 +719,10 @@ class ResultsDialog(wx.Dialog):
 		for button in (self.addButton, self.refreshAllButton, self.toggleButton, self.sortButton):
 			self._setUsable(button, atTop)
 		self.refreshButton.Enable(bool(self.rows))
+		self.infoButton.Enable(bool(self.rows))
+		self.openButton.Enable(bool(self.rows))
+		# Only the list of the files has files to download.
+		self._setUsable(self.downloadButton, len(self._path) == 2 and bool(self.rows))
 		if self._onlyChanged:
 			# Translators: Button in the results window that lists every repository, not only the changed ones.
 			self.toggleButton.SetLabel(_("&Show all repositories"))
@@ -408,7 +743,7 @@ class ResultsDialog(wx.Dialog):
 		if self._path:
 			ui.message(self.GetTitle())
 		else:
-			ui.message(levelLabel(self._path).rstrip(":"))
+			ui.message(levelLabel(self._path, self._onlyChanged).rstrip(":"))
 
 	def _open(self, row):
 		if row is not None and row.path is not None:
@@ -421,7 +756,12 @@ class ResultsDialog(wx.Dialog):
 	def onActivated(self, evt):
 		index = evt.GetIndex()
 		if 0 <= index < len(self.rows):
-			self._open(self.rows[index])
+			row = self.rows[index]
+			if row.kind == "asset":
+				# The default action on a file is to download it.
+				self._downloadRow(row)
+			else:
+				self._open(row)
 
 	def onKeyDown(self, evt):
 		key = evt.GetKeyCode()
@@ -430,6 +770,12 @@ class ResultsDialog(wx.Dialog):
 				self._move(-1 if key == wx.WXK_UP else 1)
 				return
 			evt.Skip()
+			return
+		if evt.ControlDown() and not evt.AltDown() and not evt.ShiftDown() and key in (ord("O"), ord("D")):
+			if key == ord("O"):
+				self._openOnGitHub()
+			else:
+				self._downloadFile()
 			return
 		if evt.HasModifiers():
 			evt.Skip()
@@ -493,28 +839,20 @@ class ResultsDialog(wx.Dialog):
 		focused = self._focusedRow()
 		self._onlyChanged = not self._onlyChanged
 		self._render(focused.key if focused is not None else None)
-		ui.message(self.GetTitle())
+		if self.rows:
+			# An empty list has said so already.
+			ui.message(levelLabel(self._path, self._onlyChanged).rstrip(":"))
 
 	def onSort(self, evt):
 		if self._path:
 			return
-		menu = wx.Menu()
-		choices = {}
-		for key, label in settings.SORT_CHOICES:
-			item = menu.AppendRadioItem(wx.ID_ANY, label)
-			item.Check(key == self._sort)
-			choices[item.GetId()] = (key, label)
-			self.Bind(wx.EVT_MENU, self._onSortChosen(choices), id=item.GetId())
+		entries = [
+			(label, functools.partial(self.setSort, key, label), key == self._sort)
+			for key, label in settings.SORT_CHOICES
+		]
 		position = self.sortButton.GetPosition()
-		self.PopupMenu(menu, wx.Point(position.x, position.y + self.sortButton.GetSize().height))
-		menu.Destroy()
+		self._popupMenu(entries, wx.Point(position.x, position.y + self.sortButton.GetSize().height))
 		self._returnFocus()
-
-	def _onSortChosen(self, choices):
-		def handler(evt):
-			key, label = choices[evt.GetId()]
-			self.setSort(key, label)
-		return handler
 
 	def setSort(self, key, label):
 		focused = self._focusedRow()
@@ -522,7 +860,109 @@ class ResultsDialog(wx.Dialog):
 		# Kept like a choice made in the settings.
 		settings.setValue("sort", key)
 		self._render(focused.key if focused is not None else None)
-		ui.message(label)
+		# The label of a menu item holds the marker of its access key.
+		ui.message(settings.plainLabel(label))
+
+	# Menus
+
+	def _popupMenu(self, entries, point):
+		"""Show a menu and run the action of the chosen item.
+
+		entries are (label, action, checked), or None for a separator; checked is None for a plain item,
+		True or False for a radio item, and ("check", True or False) for a check item. The handlers are removed afterwards: wx gives the ids of the items back
+		when the menu is destroyed, so a later menu can get the same ones.
+		"""
+		menu = wx.Menu()
+		ids = []
+		try:
+			for entry in entries:
+				if entry is None:
+					menu.AppendSeparator()
+					continue
+				label, action, checked = entry
+				if checked is None:
+					item = menu.Append(wx.ID_ANY, label)
+				elif isinstance(checked, tuple):
+					item = menu.AppendCheckItem(wx.ID_ANY, label)
+					item.Check(checked[1])
+				else:
+					item = menu.AppendRadioItem(wx.ID_ANY, label)
+					item.Check(checked)
+				ids.append(item.GetId())
+				self.Bind(wx.EVT_MENU, lambda evt, action=action: action(), id=item.GetId())
+			self.PopupMenu(menu, point)
+		finally:
+			for itemId in ids:
+				self.Unbind(wx.EVT_MENU, id=itemId)
+			menu.Destroy()
+
+	def onContextMenu(self, evt):
+		position = evt.GetPosition()
+		if position == wx.DefaultPosition:
+			# From the keyboard (the Applications key or Shift+F10): open it under the focused row.
+			index = self.list.GetFocusedItem()
+			rect = self.list.GetItemRect(index) if index >= 0 else wx.Rect(0, 0, 0, 0)
+			position = self.list.ClientToScreen(wx.Point(rect.x + 8, rect.y + rect.height))
+		self._popupMenu(self._contextEntries(self._focusedRow()), self.ScreenToClient(position))
+		self._returnFocus()
+
+	def _moveOptions(self, row):
+		"""(up, down): whether row can move. Moving needs every repository listed, in the manual order."""
+		if self._path or self._onlyChanged or self._sort != "manual":
+			return (False, False)
+		entries = self._host.store.entries
+		index = self._entryIndex(entries, row.repo)
+		if index < 0:
+			return (False, False)
+		return (index > 0, index < len(entries) - 1)
+
+	def _contextEntries(self, row):
+		"""The items of the context menu of the list for the focused row, as _popupMenu wants them.
+
+		The most used come first: what can be done with the focused item (on a file the download comes
+		first, as it is what Enter does), then refreshing, then the changes to the list, then adding, and at
+		the end going back. The key written after the tab of a label is only a reminder of the key that does
+		the same; the code adds it.
+		"""
+		if row is None:
+			return [] if self._path else [(_("&Add..."), self._add, None)]
+		address, download = infoLinks(self._view, row)
+		entries = []
+		if download:
+			# Translators: Item of the context menu of the results list that starts the download of the focused file, in the web browser.
+			entries.append((_("&Download file") + "\tEnter", self._downloadFile, None))
+		if row.path is not None:
+			# Translators: Item of the context menu of the results list that opens the focused row.
+			entries.append((_("&Open") + "\tEnter", lambda: self._open(row), None))
+		entries.append((_("&Info..."), self._showInfo, None))
+		if address:
+			# Translators: Item of the context menu of the results list that opens the page of the focused repository, release or file on GitHub, in the web browser.
+			entries.append((_("Open on &GitHub") + "\tCtrl+O", self._openOnGitHub, None))
+		entries.append((_("&Refresh repository") + "\tF5", self._refreshFocused, None))
+		entries.append(None)
+		if self._path:
+			# Translators: Item of the context menu of the results list that goes back one level.
+			entries.append((_("&Back") + "\tLeft", self._up, None))
+			return entries
+		# Translators: Item of the context menu of the results list that renames the focused repository.
+		entries.append((_("Re&name...") + "\tF2", self._rename, None))
+		stats, releases = self._host.store.trackOf(row.repo)
+		# Translators: Check item of the context menu of the results list: whether the download statistics of the focused repository are followed.
+		entries.append((_("Watch download &statistics"), lambda: self._toggleWatch("stats"), ("check", stats)))
+		# Translators: Check item of the context menu of the results list: whether the new releases of the focused repository are followed.
+		entries.append((_("Watch new r&eleases"), lambda: self._toggleWatch("releases"), ("check", releases)))
+		up, down = self._moveOptions(row)
+		if up:
+			# Translators: Item of the context menu of the results list that moves the focused repository up.
+			entries.append((_("Move &up") + "\tCtrl+Up", lambda: self._move(-1), None))
+		if down:
+			# Translators: Item of the context menu of the results list that moves the focused repository down.
+			entries.append((_("Move &down") + "\tCtrl+Down", lambda: self._move(1), None))
+		# Translators: Item of the context menu of the results list that removes the focused repository.
+		entries.append((_("Remo&ve...") + "\tDelete", self._remove, None))
+		entries.append(None)
+		entries.append((_("&Add..."), self._add, None))
+		return entries
 
 	# Managing the repositories (top level only)
 
@@ -549,16 +989,30 @@ class ResultsDialog(wx.Dialog):
 		finally:
 			dialog.Destroy()
 
+	def _clipboardRepository(self):
+		"""The repository on the clipboard when it is not in the list yet, else "". It is offered when adding."""
+		try:
+			text = api.getClipData()
+		except Exception:
+			return ""
+		repo = parseRepo(text[:500]) if isinstance(text, str) else None
+		if repo is None or self._entryIndex(self._host.store.entries, repo) >= 0:
+			return ""
+		return repo
+
 	def _add(self):
 		if self._path:
 			return
+		value = self._clipboardRepository()
 		while True:
 			text = self._ask(
 				# Translators: Title of the dialog that asks for a repository.
 				_("Add repository"),
 				# Translators: Prompt in the dialog that asks for a repository.
 				_("Enter the repository as owner/name, or paste its GitHub address:"),
+				value,
 			)
+			value = ""
 			if text is None:
 				return
 			repo = parseRepo(text)
@@ -639,11 +1093,62 @@ class ResultsDialog(wx.Dialog):
 	def onCopy(self, evt):
 		lines = [self.GetTitle()]
 		for row in self.rows:
-			lines.append("\t".join(formatRow(row, self._showChange)).rstrip())
+			cells = formatRow(row, self._showChange)
+			if len(self._path) == 2:
+				cells += (self._sizeText(row),)
+			lines.append("\t".join(cells).rstrip())
 		if api.copyToClip("\n".join(lines)):
 			# Translators: Spoken after the rows of the results list were copied to the clipboard.
 			ui.message(_("Copied"))
 		self._returnFocus()
+
+	def _openOnGitHub(self):
+		row = self._focusedRow()
+		if row is not None:
+			openAddress(infoLinks(self._view, row)[0])
+
+	def _downloadRow(self, row):
+		openAddress(infoLinks(self._view, row)[1])
+
+	def _downloadFile(self):
+		row = self._focusedRow()
+		if row is not None:
+			self._downloadRow(row)
+
+	def _toggleWatch(self, what):
+		"""Turn the following of the download statistics ("stats") or of the new releases of the focused repository on or off."""
+		row = self._focusedRow()
+		if row is None or self._path:
+			return
+		store = self._host.store
+		stats, releases = store.trackOf(row.repo)
+		if what == "stats":
+			stats = not stats
+		else:
+			releases = not releases
+		store.setTrack(row.repo, stats, releases)
+		self._host.repositoriesChanged()
+		self._view = store.buildView()
+		self._render(row.key)
+		self._updateStatus()
+		if what == "stats":
+			# Translators: Spoken after the download statistics of a repository were turned on or off in the context menu.
+			ui.message(_("Watching download statistics") if stats else _("Not watching download statistics"))
+		else:
+			# Translators: Spoken after the new releases of a repository were turned on or off in the context menu.
+			ui.message(_("Watching new releases") if releases else _("Not watching new releases"))
+
+	def _showInfo(self):
+		row = self._focusedRow()
+		info = infoText(self._view, row, self._nameStyle, time.time()) if row is not None else None
+		if info is None:
+			return
+		address, download = infoLinks(self._view, row)
+		dialog = InfoDialog(self, info[0], info[1], address, download)
+		try:
+			dialog.ShowModal()
+		finally:
+			dialog.Destroy()
 
 	def onClose(self, evt):
 		if self._closing:
@@ -690,7 +1195,8 @@ class GithubStatMonitorSettingsPanel(gui.settingsDialogs.SettingsPanel):
 
 		# Translators: Label of a choice in the settings panel.
 		self.sortChoice = helper.addLabeledControl(
-			_("Sor&t repositories:"), wx.Choice, choices=[label for value, label in settings.SORT_CHOICES],
+			_("Sor&t repositories:"), wx.Choice,
+			choices=[settings.plainLabel(label) for value, label in settings.SORT_CHOICES],
 		)
 		self.sortChoice.SetSelection(self._indexOf(settings.SORT_CHOICES, settings.get("sort")))
 
@@ -708,9 +1214,23 @@ class GithubStatMonitorSettingsPanel(gui.settingsDialogs.SettingsPanel):
 		)
 		self.announceChoice.SetSelection(self._indexOf(settings.ANNOUNCE_CHOICES, settings.get("announce")))
 
+		# Translators: Label of a choice in the settings panel.
+		self.newReleaseChoice = helper.addLabeledControl(
+			_("Al&ert for new releases:"), wx.Choice,
+			choices=[label for value, label in settings.NEW_RELEASE_CHOICES],
+		)
+		self.newReleaseChoice.SetSelection(self._indexOf(settings.NEW_RELEASE_CHOICES, settings.get("newRelease")))
+
+		# Translators: Label of a choice in the settings panel.
+		self.kindChoice = helper.addLabeledControl(
+			_("&Kind of releases to alert for:"), wx.Choice,
+			choices=[label for value, label in settings.RELEASE_KIND_CHOICES],
+		)
+		self.kindChoice.SetSelection(self._indexOf(settings.RELEASE_KIND_CHOICES, settings.get("releaseKinds")))
+
 		# Translators: Label of a check box in the settings panel. The change is shown after the downloads,
 		# like 12 (+3).
-		self.changeCheck = helper.addItem(wx.CheckBox(self, label=_("Show the &change since last viewed, like 12 (+3)")))
+		self.changeCheck = helper.addItem(wx.CheckBox(self, label=_("Show the change since last &viewed, like 12 (+3)")))
 		self.changeCheck.SetValue(settings.get("showChange"))
 
 		# Translators: Label of a check box in the settings panel.
@@ -741,6 +1261,8 @@ class GithubStatMonitorSettingsPanel(gui.settingsDialogs.SettingsPanel):
 		conf["sort"] = settings.SORT_CHOICES[max(0, self.sortChoice.GetSelection())][0]
 		conf["nameFormat"] = settings.NAME_FORMAT_CHOICES[max(0, self.nameChoice.GetSelection())][0]
 		conf["announce"] = settings.ANNOUNCE_CHOICES[max(0, self.announceChoice.GetSelection())][0]
+		conf["newRelease"] = settings.NEW_RELEASE_CHOICES[max(0, self.newReleaseChoice.GetSelection())][0]
+		conf["releaseKinds"] = settings.RELEASE_KIND_CHOICES[max(0, self.kindChoice.GetSelection())][0]
 		conf["showChange"] = self.changeCheck.GetValue()
 		conf["markSeenOnClose"] = self.seenCheck.GetValue()
 		if settings.runtime.onChanged:

@@ -55,14 +55,13 @@ def test_titlesAndStatusText():
 	store.applyResult("Owner/alpha", okResult([release(5, "v5", [asset(1, 3), asset(2, 4)]), release(4, "v4", [asset(3, 1)])]), 1)
 	view = store.buildView()
 	key = repoKey("Owner/alpha")
-	assert dialogs.levelTitle(view, (), "repo") == "GitHub Stat Monitor, all repositories, not checked yet"
-	assert dialogs.levelTitle(view, (), "repo", True) == "GitHub Stat Monitor, changed only, not checked yet"
-	assert dialogs.levelTitle(view, (), "repo", True, False) == "GitHub Stat Monitor, no changes, not checked yet"
+	assert dialogs.levelTitle(view, (), "repo") == "GitHub Stat Monitor, not checked yet"
 	store.setLastCheck(__import__("time").time() - 300)
-	assert dialogs.levelTitle(store.buildView(), (), "repo") == "GitHub Stat Monitor, all repositories, checked 5 min ago"
+	assert dialogs.levelTitle(store.buildView(), (), "repo") == "GitHub Stat Monitor, checked 5 min ago"
 	assert dialogs.levelTitle(view, (key,), "repo") == "alpha, total 8"
 	assert dialogs.levelTitle(view, (key, 5), "ownerRepo") == "Owner/alpha, v5, total 7"
-	assert [dialogs.levelLabel(path) for path in ((), (key,), (key, 5))] == ["Repositories:", "Releases:", "Files:"]
+	assert [dialogs.levelLabel(path) for path in ((), (key,), (key, 5))] == ["All repositories:", "Releases:", "Files:"]
+	assert dialogs.levelLabel((), True) == "Changed repositories:" and dialogs.levelLabel((key,), True) == "Releases:"
 	assert dialogs.rateText(None, 100) == "GitHub requests: not known yet"
 	rate = {"limit": 60, "remaining": 53, "reset": 1000 + 12 * 60, "seen": 1000}
 	assert dialogs.rateText(rate, 1000) == "GitHub requests: 7 of 60 used, resets in 12 min"
@@ -374,5 +373,117 @@ def test_repeatedFocusEventForTheSameRowIsDroppedForAShortTime(tmp_path, monkeyp
 		deliver(7, 4)
 		deliver(7, 4)
 		assert spoken == [(7, 4), (7, 4)]
+	finally:
+		plugin.terminate()
+
+
+def test_wantedKindsOfRelease():
+	from githubStatMonitor import settings as settings_
+	assert settings_.isWantedRelease("all", True) and settings_.isWantedRelease("all", False)
+	assert settings_.isWantedRelease("stable", False) and not settings_.isWantedRelease("stable", True)
+	assert settings_.isWantedRelease("prerelease", True) and not settings_.isWantedRelease("prerelease", False)
+	assert [key for key, label in settings_.NEW_RELEASE_CHOICES] == ["off", "speech", "dialog"]
+	assert [key for key, label in settings_.RELEASE_KIND_CHOICES] == ["all", "stable", "prerelease"]
+
+
+def newReleaseResult():
+	from githubStatMonitor.monitor import CycleResult
+	result = CycleResult(False)
+	result.newReleases = [("Owner/alpha", 7, "v2", False), ("Owner/alpha", 6, "v2-beta", True)]
+	return result
+
+
+def test_newReleasesAreSpokenAccordingToTheSettings(tmp_path):
+	package, plugin = makePlugin(tmp_path)
+	try:
+		plugin.store.setEntries([("Owner/alpha", "Alpha")])
+		conf = FAKE.conf["githubStatMonitor"]
+		FAKE.messages.clear()
+		plugin._handleCycleDone(newReleaseResult())
+		assert FAKE.messages == []  # off by default
+		conf["newRelease"] = "speech"
+		plugin._handleCycleDone(newReleaseResult())
+		assert FAKE.messages == ["New release: Alpha v2, Alpha v2-beta (pre-release)"]
+		conf["releaseKinds"] = "stable"
+		plugin._handleCycleDone(newReleaseResult())
+		assert FAKE.messages[-1] == "New release: Alpha v2"
+		conf["releaseKinds"] = "prerelease"
+		plugin._handleCycleDone(newReleaseResult())
+		assert FAKE.messages[-1] == "New release: Alpha v2-beta (pre-release)"
+		count = len(FAKE.messages)
+		result = newReleaseResult()
+		result.newReleases = [("Owner/alpha", 7, "v2", False)]
+		plugin._handleCycleDone(result)
+		assert len(FAKE.messages) == count  # nothing of the wanted kind
+	finally:
+		plugin.terminate()
+
+
+class FakeMessageDialog:
+	answers = []
+	asked = []
+
+	def __init__(self, parent, message, title, style):
+		FakeMessageDialog.asked.append((message, title))
+
+	def ShowModal(self):
+		return FakeMessageDialog.answers.pop(0)
+
+	def Destroy(self):
+		pass
+
+
+class FakeInfo:
+	shown = []
+	links = []
+
+	def __init__(self, parent, title, text, address=None, download=None):
+		FakeInfo.shown.append((title, text))
+		FakeInfo.links.append((address, download))
+
+	def ShowModal(self):
+		return 0
+
+	def Destroy(self):
+		pass
+
+
+def test_newReleasesCanBeAskedAboutInDialogs(tmp_path, monkeypatch):
+	package, plugin = makePlugin(tmp_path)
+	try:
+		wx = package.wx
+		monkeypatch.setattr(wx, "CallAfter", lambda function, *args: function(*args), raising=False)
+		monkeypatch.setattr(wx, "MessageDialog", FakeMessageDialog, raising=False)
+		monkeypatch.setattr(package, "InfoDialog", FakeInfo)
+		FakeMessageDialog.answers = [wx.ID_YES, wx.ID_NO]
+		FakeMessageDialog.asked = []
+		FakeInfo.shown = []
+		plugin.store.setEntries([("Owner/alpha", "Alpha")])
+		plugin.store.applyResult(
+			"Owner/alpha", okResult([release(7, "v2", [asset(1, 5)]), release(6, "v2-beta", [asset(2, 1)], True)]), 1,
+		)
+		FAKE.conf["githubStatMonitor"]["newRelease"] = "dialog"
+		FAKE.messages.clear()
+		FAKE.mainFrame.calls.clear()
+		plugin._handleCycleDone(newReleaseResult())
+		assert [asked[0] for asked in FakeMessageDialog.asked] == [
+			"New release: Alpha v2\n\nShow its details?", "New release: Alpha v2-beta (pre-release)\n\nShow its details?",
+		]
+		assert [title for title, text in FakeInfo.shown] == ["Information: Alpha, v2"]  # only the first was said yes to
+		assert FakeInfo.links == [("https://github.com/Owner/alpha/releases/tag/v2", None)]
+		assert plugin._pendingAlerts == [] and not plugin._alertOpen and FAKE.messages == []
+		assert FAKE.mainFrame.calls.count("pre") == FAKE.mainFrame.calls.count("post") == 3
+		# A release that is not stored any more has no details to show.
+		FakeMessageDialog.answers = [wx.ID_YES]
+		result = newReleaseResult()
+		result.newReleases = [("Owner/alpha", 99, "v9", False)]
+		plugin._handleCycleDone(result)
+		assert FAKE.messages[-1] == "The details of this release are not available"
+		# While a dialog is open, new releases wait in line and no second dialog is started.
+		plugin._alertOpen = True
+		started = []
+		monkeypatch.setattr(wx, "CallAfter", lambda function, *args: started.append(function), raising=False)
+		plugin._handleCycleDone(newReleaseResult())
+		assert len(plugin._pendingAlerts) == 2 and started == []
 	finally:
 		plugin.terminate()

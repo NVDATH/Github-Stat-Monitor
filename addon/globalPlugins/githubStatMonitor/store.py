@@ -45,19 +45,20 @@ def signatureOf(releases):
 
 
 class AssetView:
-	__slots__ = ("id", "name", "count", "delta")
+	__slots__ = ("id", "name", "count", "delta", "size")
 
-	def __init__(self, assetId, name, count, delta):
+	def __init__(self, assetId, name, count, delta, size=0):
 		self.id = assetId
 		self.name = name
 		self.count = count
 		self.delta = delta
+		self.size = size
 
 
 class ReleaseView:
-	__slots__ = ("id", "tag", "prerelease", "count", "delta", "isNew", "assets")
+	__slots__ = ("id", "tag", "prerelease", "count", "delta", "isNew", "assets", "published", "url")
 
-	def __init__(self, releaseId, tag, prerelease, count, delta, isNew, assets):
+	def __init__(self, releaseId, tag, prerelease, count, delta, isNew, assets, published="", url=""):
 		self.id = releaseId
 		self.tag = tag
 		self.prerelease = prerelease
@@ -65,14 +66,22 @@ class ReleaseView:
 		self.delta = delta
 		self.isNew = isNew
 		self.assets = assets
+		self.published = published
+		self.url = url
 
 
 class RepoView:
 	"""One repository with counts and differences since the baseline (the last time it was viewed)."""
 
-	def __init__(self, name, hasData=False, error=None, releases=None, latest=None, alias=""):
+	def __init__(
+			self, name, hasData=False, error=None, releases=None, latest=None, alias="", fetched=0,
+			watchStats=True, watchReleases=True):
 		self.name = name
 		self.alias = alias
+		self.fetched = fetched
+		# What is followed for the repository: its download statistics, its new releases.
+		self.watchStats = watchStats
+		self.watchReleases = watchReleases
 		self.hasData = hasData
 		self.error = error
 		self.releases = releases or []
@@ -103,29 +112,36 @@ class View:
 		return sum(1 for repo in self.views if repo.hasData and repo.changed(mode))
 
 
-def _makeRepoView(name, entry, alias=""):
+def _makeRepoView(name, entry, alias="", watchStats=True, watchReleases=True):
 	if entry is None or entry["releases"] is None:
-		return RepoView(name, hasData=False, error=entry["error"] if entry else None, alias=alias)
+		return RepoView(
+			name, hasData=False, error=entry["error"] if entry else None, alias=alias,
+			watchStats=watchStats, watchReleases=watchReleases,
+		)
 	baseline = entry["baseline"] or {}
 	releases = []
 	for release in entry["releases"]:
 		known = baseline.get(str(release["id"]))
-		isNew = known is None
+		# What is not followed is left out of the changes shown.
+		isNew = known is None and watchReleases
 		known = known or {}
 		assets = []
 		for asset in release["assets"]:
-			delta = max(0, asset["count"] - known.get(str(asset["id"]), 0))
-			assets.append(AssetView(asset["id"], asset["name"], asset["count"], delta))
+			delta = max(0, asset["count"] - known.get(str(asset["id"]), 0)) if watchStats else 0
+			assets.append(AssetView(asset["id"], asset["name"], asset["count"], delta, asset.get("size", 0)))
 		releases.append(ReleaseView(
 			release["id"], release["tag"], release["prerelease"],
 			sum(asset.count for asset in assets), sum(asset.delta for asset in assets),
-			isNew, assets,
+			isNew, assets, release.get("published", ""), release.get("url", ""),
 		))
 	latestSource = latestOf(entry["releases"])
 	latest = None
 	if latestSource is not None:
 		latest = next(release for release in releases if release.id == latestSource["id"])
-	return RepoView(name, hasData=True, error=entry["error"], releases=releases, latest=latest, alias=alias)
+	return RepoView(
+		name, hasData=True, error=entry["error"], releases=releases, latest=latest, alias=alias,
+		fetched=entry.get("fetched", 0), watchStats=watchStats, watchReleases=watchReleases,
+	)
 
 
 def _cleanRate(rate):
@@ -139,6 +155,20 @@ def _cleanRate(rate):
 		return None
 
 
+def _cleanTrack(track):
+	"""The stored watch choices as {repository key: (statistics, releases)}. Damaged entries are left out."""
+	cleaned = {}
+	if not isinstance(track, dict):
+		return cleaned
+	for key, value in track.items():
+		if not isinstance(value, dict):
+			continue
+		stats, releases = value.get("stats", True), value.get("releases", True)
+		if isinstance(stats, bool) and isinstance(releases, bool) and not (stats and releases):
+			cleaned[repoKey(str(key))] = (stats, releases)
+	return cleaned
+
+
 class Store:
 	def __init__(self, path=None):
 		self._path = path
@@ -146,6 +176,8 @@ class Store:
 		self._repos = []
 		self._data = {}
 		self._aliases = {}
+		# Only the repositories that are not followed in both ways: {repository key: (statistics, releases)}.
+		self._track = {}
 		self._rate = None
 		self._lastCheck = 0.0
 		self.loadError = None
@@ -166,6 +198,7 @@ class Store:
 				raise ValueError("data is not a dictionary")
 			aliases = {repoKey(str(key)): str(value) for key, value in aliases.items() if value}
 			rate = _cleanRate(raw.get("rate"))
+			track = _cleanTrack(raw.get("track"))
 		except (OSError, ValueError, AttributeError, TypeError) as error:
 			self.loadError = error
 			return
@@ -174,6 +207,7 @@ class Store:
 			self._data = data
 			self._aliases = aliases
 			self._rate = rate
+			self._track = track
 			self._lastCheck = lastCheck
 
 	def save(self):
@@ -186,6 +220,7 @@ class Store:
 				"lastCheck": self._lastCheck,
 				"repos": list(self._repos),
 				"aliases": dict(self._aliases),
+				"track": {key: {"stats": value[0], "releases": value[1]} for key, value in self._track.items()},
 				"rate": self._rate,
 				"data": self._data,
 			}
@@ -212,6 +247,19 @@ class Store:
 		with self._lock:
 			return self._aliases.get(repoKey(name), "")
 
+	def trackOf(self, name):
+		"""(download statistics, new releases): what is followed for a repository. Both by default."""
+		with self._lock:
+			return self._track.get(repoKey(name), (True, True))
+
+	def setTrack(self, name, stats, releases):
+		with self._lock:
+			key = repoKey(name)
+			if stats and releases:
+				self._track.pop(key, None)
+			else:
+				self._track[key] = (bool(stats), bool(releases))
+
 	def setEntries(self, entries):
 		"""Replace the list with [(repository, alias)]. Data of repositories that stay is kept, the rest is dropped."""
 		with self._lock:
@@ -229,6 +277,7 @@ class Store:
 					aliases[key] = alias
 			self._repos = cleaned
 			self._aliases = aliases
+			self._track = {key: value for key, value in self._track.items() if key in seen}
 			self._data = {key: value for key, value in self._data.items() if key in seen}
 
 	def setRepos(self, names):
@@ -266,6 +315,14 @@ class Store:
 		with self._lock:
 			return any(entry["releases"] is not None for entry in self._data.values())
 
+	def releaseIds(self, name):
+		"""The ids of the releases stored for a repository, or None when it has no data."""
+		with self._lock:
+			entry = self._data.get(repoKey(name))
+			if entry is None or entry["releases"] is None:
+				return None
+			return {release["id"] for release in entry["releases"]}
+
 	# Updating
 
 	def applyResult(self, name, result, now):
@@ -289,7 +346,12 @@ class Store:
 				if entry["baseline"] is None:
 					# First data of a repository: it starts as seen, so it does not count as a change.
 					entry["baseline"] = snapshotOf(result.releases)
-				return before is not None and before != signatureOf(result.releases)
+				if before is None:
+					return False
+				after = signatureOf(result.releases)
+				stats, releases = self._track.get(key, (True, True))
+				# The id of the latest release changes with a new release, the other two are download counts.
+				return bool((stats and before[1:] != after[1:]) or (releases and before[0] != after[0]))
 			if result.status == "notModified":
 				entry["fetched"] = now
 				entry["error"] = None
@@ -314,7 +376,8 @@ class Store:
 			for name in self._repos:
 				key = repoKey(name)
 				entry = self._data.get(key)
-				views.append(_makeRepoView(name, entry, self._aliases.get(key, "")))
+				stats, releases = self._track.get(key, (True, True))
+				views.append(_makeRepoView(name, entry, self._aliases.get(key, ""), stats, releases))
 				if entry is not None and entry["releases"] is not None:
 					snapshots[key] = snapshotOf(entry["releases"])
 			return View(views, snapshots, self._lastCheck, dict(self._rate) if self._rate else None)

@@ -42,11 +42,11 @@ class Row:
 
 	__slots__ = (
 		"kind", "key", "repo", "name", "prerelease", "count", "delta", "isNew", "errorKind",
-		"errorDetail", "path",
+		"errorDetail", "path", "releaseId", "assetId", "size",
 	)
 
 	def __init__(self, kind, key, repo, name, prerelease=False, count=None, delta=0, isNew=False,
-			errorKind=None, errorDetail="", path=None):
+			errorKind=None, errorDetail="", path=None, releaseId=None, assetId=None, size=0):
 		self.kind = kind
 		self.key = key
 		self.repo = repo
@@ -58,6 +58,9 @@ class Row:
 		self.errorKind = errorKind
 		self.errorDetail = errorDetail
 		self.path = path
+		self.releaseId = releaseId
+		self.assetId = assetId
+		self.size = size
 
 
 def resolve(view, path):
@@ -107,14 +110,14 @@ def buildRows(view, mode, onlyChanged, nameStyle, path=(), sort="manual"):
 			Row(
 				"release", releaseKey(rowKey, item.id), repo.name, item.tag, prerelease=item.prerelease,
 				count=item.count, delta=item.delta, isNew=item.isNew,
-				path=(rowKey, item.id) if item.assets else None,
+				path=(rowKey, item.id) if item.assets else None, releaseId=item.id,
 			)
 			for item in repo.releases
 		]
 	return [
 		Row(
 			"asset", "%s#%d" % (releaseKey(rowKey, release.id), asset.id), repo.name, asset.name,
-			count=asset.count, delta=asset.delta,
+			count=asset.count, delta=asset.delta, releaseId=release.id, assetId=asset.id, size=asset.size,
 		)
 		for asset in release.assets
 	]

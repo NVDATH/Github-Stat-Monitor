@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.8.0
+
+* What is followed for a repository is chosen with two check items in the context menu, "Watch download statistics" and "Watch new releases", instead of a dialog.
+* "Open on GitHub" has a button and the shortcut Ctrl+O. "Download file" has a button and the shortcut Ctrl+D, and Enter on a file downloads it.
+* Add... fills in the repository you copied, when the clipboard holds a repository address or owner/name that is not in the list yet.
+* The list of the files of a release has a Size column.
+
+## 0.7.0
+
+* Choose for each repository what to follow, with "Watch..." in the context menu: its download statistics, its new releases, or both, which is the default. A repository whose download statistics are not followed is never listed as changed because of its downloads, and one whose new releases are not followed is never alerted for them. The checks and the requests to GitHub stay the same.
+* Open the page of a repository, a release or a file on GitHub in the web browser, and start the download of a file in the browser, from the context menu or from the Info window.
+* The context menu is arranged by use: what can be done with the focused item first, then refreshing, then the changes to the list, then adding, and going back at the end.
+
+## 0.6.0
+
+* New alerts for new releases. When a check finds a release that was not there at the previous check, the add-on can speak it, or show a dialog that asks whether to see its details. It needs no extra request to GitHub, and you choose which kinds of release count: all, stable ones only, or pre-releases only.
+* The details come from the new Info window, which can also be opened for any repository, release or file with a button or the context menu.
+* The list of the statistics window has a context menu: open, refresh, rename, remove and move a repository, or add one.
+
+## 0.5.0
+
+* The title of the statistics window is shorter. The label of the list now says whether every repository or only the changed ones are listed.
+* New context menu in the list (Applications key or Shift+F10): open, refresh, rename, remove and move a repository, or add one. Inside a repository or a release it offers open, refresh and back.
+* New Info window, from a button or from the context menu. For the focused repository, release or file it shows what was already fetched but not listed: the date and address of a release, the size of a file, and for a repository when it was last fetched and a list of its releases with their dates and downloads.
+
 ## 0.4.0
 
 * The first background check is made about 30 seconds after NVDA starts, whenever the last one was.

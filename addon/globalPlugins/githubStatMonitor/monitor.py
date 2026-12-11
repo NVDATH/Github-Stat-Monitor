@@ -27,6 +27,8 @@ class CycleResult:
 		self.rateLimitedUntil = None
 		self.aborted = False
 		self.saveError = None
+		# (repository, release id, tag, pre-release) of the releases that were not there at the previous fetch.
+		self.newReleases = []
 
 
 class Monitor:
@@ -136,6 +138,7 @@ class Monitor:
 				result.aborted = True
 				break
 			result.checked += 1
+			known = self._store.releaseIds(name)
 			fetched = self._fetch(name, etag=self._store.etag(name))
 			now = self._clock()
 			changed = self._store.applyResult(name, fetched, now)
@@ -145,6 +148,15 @@ class Monitor:
 				result.ok += 1
 				if changed:
 					result.changed.append(name)
+				# Data of the repository first fetched is only the starting point. A repository removed while it was
+				# being fetched has no data any more.
+				if (
+					fetched.status == "ok" and known is not None and self._store.trackOf(name)[1]
+					and self._store.releaseIds(name) is not None
+				):
+					for release in fetched.releases:
+						if release["id"] not in known:
+							result.newReleases.append((name, release["id"], release["tag"], release["prerelease"]))
 				continue
 			result.failed += 1
 			result.errors.append((name, fetched.errorKind, fetched.detail))

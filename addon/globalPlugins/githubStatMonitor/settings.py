@@ -20,6 +20,9 @@ CONF_SPEC = {
 	"markSeenOnClose": "boolean(default=True)",
 	"showChange": "boolean(default=False)",
 	"sort": 'option("manual", "mostFirst", "leastFirst", "changeFirst", default="manual")',
+	# How a release that was not there at the previous check is announced, and which kinds of release count.
+	"newRelease": 'option("off", "speech", "dialog", default="off")',
+	"releaseKinds": 'option("all", "stable", "prerelease", default="all")',
 }
 
 INTERVAL_MINUTES = (0, 5, 10, 15, 20, 30, 45, 60, 120, 240, 360, 720, 1440)
@@ -46,15 +49,19 @@ NAME_FORMAT_CHOICES = (
 )
 
 SORT_CHOICES = (
-	# Translators: A choice for the order of the repositories in the results window.
-	("manual", _("As arranged in the list")),
-	# Translators: A choice for the order of the repositories in the results window.
-	("mostFirst", _("Most downloads first")),
-	# Translators: A choice for the order of the repositories in the results window.
-	("leastFirst", _("Fewest downloads first")),
+	# Translators: A choice for the order of the repositories in the results window. The & marks the access
+	# key of the item in the sort menu; each item of that menu needs a different one.
+	("manual", _("&As arranged in the list")),
+	# Translators: A choice for the order of the repositories in the results window. The & marks the access
+	# key of the item in the sort menu; each item of that menu needs a different one.
+	("mostFirst", _("&Most downloads first")),
+	# Translators: A choice for the order of the repositories in the results window. The & marks the access
+	# key of the item in the sort menu; each item of that menu needs a different one.
+	("leastFirst", _("&Fewest downloads first")),
 	# Translators: A choice for the order of the repositories in the results window: those with the most
-	# new downloads since they were last viewed come first.
-	("changeFirst", _("Most new downloads first")),
+	# new downloads since they were last viewed come first. The & marks the access key of the item in the
+	# sort menu; each item of that menu needs a different one.
+	("changeFirst", _("Most &new downloads first")),
 )
 
 ANNOUNCE_CHOICES = (
@@ -64,6 +71,24 @@ ANNOUNCE_CHOICES = (
 	("speech", _("Speak the names of the repositories")),
 	# Translators: A choice for how changes found by a background check are announced.
 	("beep", _("Beep")),
+)
+
+NEW_RELEASE_CHOICES = (
+	# Translators: A choice for how a new release found by a check is announced.
+	("off", _("Off")),
+	# Translators: A choice for how a new release found by a check is announced.
+	("speech", _("Speak the repository and the release")),
+	# Translators: A choice for how a new release found by a check is announced.
+	("dialog", _("Show a dialog and ask whether to see the details")),
+)
+
+RELEASE_KIND_CHOICES = (
+	# Translators: A choice for which kinds of new release are announced.
+	("all", _("All releases")),
+	# Translators: A choice for which kinds of new release are announced.
+	("stable", _("Stable releases only")),
+	# Translators: A choice for which kinds of new release are announced.
+	("prerelease", _("Pre-releases only")),
 )
 
 # Set by the global plugin; read by the settings panel.
@@ -81,6 +106,20 @@ def get(key):
 def setValue(key, value):
 	"""Change a setting like the settings panel does: NVDA writes it to disk as it does all its settings."""
 	config.conf[SECTION][key] = value
+
+
+def isWantedRelease(kinds, prerelease):
+	"""Whether a release is one of the kinds the "releaseKinds" setting asks to be told about."""
+	if kinds == "stable":
+		return not prerelease
+	if kinds == "prerelease":
+		return bool(prerelease)
+	return True
+
+
+def plainLabel(label):
+	"""A label without the marker of its access key, for a control that has none ("&&" stays one "&")."""
+	return label.replace("&&", "\0").replace("&", "").replace("\0", "&")
 
 
 def intervalLabel(minutes):

@@ -228,3 +228,92 @@ def test_firstCheckComesShortlyAfterStartWhateverTheLastCheckWas():
 	assert monitor._nextDue(3600) == 5030.0
 	monitor._cycle(False)
 	assert monitor._nextDue(3600) == 5000.0 + 3600  # after that the interval counts from the check
+
+
+def test_newReleasesAreFoundByComparingWithThePreviousFetch():
+	state = {"releases": [release(1, "v1", [asset(1, 5)])]}
+
+	def fetch(name, etag=None):
+		return okResult(list(state["releases"]))
+	store, monitor, done = makeMonitor(fetch, repos=("a/one",))
+	assert monitor._cycle(False).newReleases == []  # the first data is only the starting point
+	state["releases"] = [
+		release(3, "v3-beta", [asset(3, 0)], prerelease=True), release(2, "v2", [asset(2, 0)]),
+		release(1, "v1", [asset(1, 5)]),
+	]
+	second = monitor._cycle(False)
+	assert second.newReleases == [("a/one", 3, "v3-beta", True), ("a/one", 2, "v2", False)]
+	assert monitor._cycle(False).newReleases == []  # told once
+
+
+def test_aPrereleaseWithoutDownloadsIsStillNew():
+	state = {"n": 1}
+
+	def fetch(name, etag=None):
+		releases = [release(1, "v1", [asset(1, 5)])]
+		if state["n"] == 2:
+			releases.insert(0, release(2, "v2-beta", [asset(2, 0)], prerelease=True))
+		return okResult(releases)
+	store, monitor, done = makeMonitor(fetch, repos=("a/one",))
+	monitor._cycle(False)
+	state["n"] = 2
+	result = monitor._cycle(False)
+	assert result.changed == [] and result.newReleases == [("a/one", 2, "v2-beta", True)]
+
+
+def test_aRepositoryRemovedDuringTheFetchGivesNoNewRelease():
+	box = []
+	state = {"n": 1}
+
+	def fetch(name, etag=None):
+		if state["n"] == 2:
+			box[0].setRepos([])
+		return okResult([release(i, "v%d" % i, [asset(i, 1)]) for i in range(state["n"], 0, -1)])
+	store, monitor, done = makeMonitor(fetch, repos=("a/one",))
+	box.append(store)
+	monitor._cycle(False)
+	state["n"] = 2
+	assert monitor._cycle(False).newReleases == []
+
+
+def test_notModifiedAndFailuresGiveNoNewRelease():
+	state = {"mode": "ok"}
+
+	def fetch(name, etag=None):
+		if state["mode"] == "notModified":
+			return FetchResult("notModified")
+		if state["mode"] == "error":
+			result = FetchResult("error")
+			result.errorKind = "network"
+			return result
+		return fetchOk(name)
+	store, monitor, done = makeMonitor(fetch, repos=("a/one",))
+	monitor._cycle(False)
+	for mode in ("notModified", "error"):
+		state["mode"] = mode
+		assert monitor._cycle(False).newReleases == []
+
+
+def test_noNewReleaseIsFoundForARepositoryWhoseReleasesAreNotFollowed():
+	state = {"n": 1}
+
+	def fetch(name, etag=None):
+		return okResult([release(i, "v%d" % i, [asset(i, 1)]) for i in range(state["n"], 0, -1)])
+	store, monitor, done = makeMonitor(fetch, repos=("a/one", "a/two"))
+	store.setTrack("a/two", True, False)
+	monitor._cycle(False)
+	state["n"] = 2
+	result = monitor._cycle(False)
+	assert [item[0] for item in result.newReleases] == ["a/one"]
+
+
+def test_changesAreReportedOnlyForWhatIsFollowed():
+	counts = {"n": 5}
+
+	def fetch(name, etag=None):
+		return okResult([release(1, "v1", [asset(1, counts["n"])])])
+	store, monitor, done = makeMonitor(fetch, repos=("a/one", "a/two"))
+	store.setTrack("a/two", False, True)
+	monitor._cycle(False)
+	counts["n"] = 8
+	assert monitor._cycle(False).changed == ["a/one"]
