@@ -185,7 +185,7 @@ class Window(dialogs.ResultsDialog):
 		self.list = FakeList()
 		self.label = FakeLabel()
 		self.statusBar = FakeStatus()
-		for name in ("addButton", "refreshButton", "refreshAllButton", "toggleButton", "sortButton", "infoButton", "openButton", "downloadButton", "closeButton"):
+		for name in ("addButton", "refreshButton", "refreshAllButton", "toggleButton", "sortButton", "infoButton", "openButton", "downloadButton", "settingsButton", "closeButton"):
 			setattr(self, name, FakeButton())
 		self.SetTitle(self._title())
 		self.label = FakeLabel()
@@ -195,6 +195,9 @@ class Window(dialogs.ResultsDialog):
 
 	def SetTitle(self, title):
 		self.title = title
+
+	def FromDIP(self, value):
+		return value
 
 	def GetTitle(self):
 		return self.title
@@ -974,7 +977,7 @@ def test_controlOControlDAndEnterOpenThePageAndDownload(monkeypatch):
 	assert opened[-1] == "https://github.com/o/alpha/releases/tag/v2"
 	other = FakeKey(ord("P"), ctrl=True)
 	window.onKeyDown(other)
-	assert other.skipped and len(opened) == 5
+	assert other.skipped and len(opened) == 4
 
 
 def test_sizeColumnAndButtonsFollowTheLevel(monkeypatch):
@@ -1023,3 +1026,14 @@ def test_addOffersTheRepositoryFoundOnTheClipboard(monkeypatch):
 	monkeypatch.setattr(wx, "MessageBox", lambda *args: None, raising=False)
 	window._add()
 	assert asked == ["a/b", ""]
+
+
+def test_settingsButtonOpensTheSettingsOfTheAddon():
+	window = Window(FakeHost(threeRepos()))
+	assert window.settingsButton.visible and window.settingsButton.enabled
+	window._openSettings()
+	kind, dialog, args = FAKE.mainFrame.calls[-1]
+	assert kind == "settings" and args == (dialogs.GithubStatMonitorSettingsPanel,)
+	# A window opened from the settings has them right behind it.
+	modal = Window(FakeHost(threeRepos()), modal=True)
+	assert not modal.settingsButton.visible and not modal.settingsButton.enabled

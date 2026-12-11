@@ -555,11 +555,13 @@ class ResultsDialog(wx.Dialog):
 		self.downloadButton = wx.Button(self, label=_("&Download file"))
 		# Translators: Button in the results window that copies the visible rows as text.
 		self.copyButton = wx.Button(self, label=_("&Copy"))
+		# Translators: Button in the results window that opens the settings of the add-on.
+		self.settingsButton = wx.Button(self, label=_("S&ettings..."))
 		# Translators: Button in the results window that closes it.
 		self.closeButton = wx.Button(self, id=wx.ID_CLOSE, label=_("C&lose"))
 		for button in (
 			self.addButton, self.refreshButton, self.refreshAllButton, self.toggleButton, self.sortButton,
-			self.infoButton, self.openButton, self.downloadButton, self.copyButton,
+			self.infoButton, self.openButton, self.downloadButton, self.copyButton, self.settingsButton,
 		):
 			buttons.Add(button, flag=wx.RIGHT, border=8)
 		buttons.Add(self.closeButton)
@@ -585,6 +587,7 @@ class ResultsDialog(wx.Dialog):
 		self.openButton.Bind(wx.EVT_BUTTON, lambda evt: self._afterButton(self._openOnGitHub))
 		self.downloadButton.Bind(wx.EVT_BUTTON, lambda evt: self._afterButton(self._downloadFile))
 		self.copyButton.Bind(wx.EVT_BUTTON, self.onCopy)
+		self.settingsButton.Bind(wx.EVT_BUTTON, lambda evt: self._openSettings())
 		self.closeButton.Bind(wx.EVT_BUTTON, lambda evt: self.Close())
 		self.Bind(wx.EVT_CLOSE, self.onClose)
 
@@ -721,6 +724,8 @@ class ResultsDialog(wx.Dialog):
 		self.refreshButton.Enable(bool(self.rows))
 		self.infoButton.Enable(bool(self.rows))
 		self.openButton.Enable(bool(self.rows))
+		# A window opened from the settings is modal: the settings are right behind it.
+		self._setUsable(self.settingsButton, not self._modal)
 		# Only the list of the files has files to download.
 		self._setUsable(self.downloadButton, len(self._path) == 2 and bool(self.rows))
 		if self._onlyChanged:
@@ -1137,6 +1142,10 @@ class ResultsDialog(wx.Dialog):
 		else:
 			# Translators: Spoken after the new releases of a repository were turned on or off in the context menu.
 			ui.message(_("Watching new releases") if releases else _("Not watching new releases"))
+
+	def _openSettings(self):
+		"""Open the settings of the add-on, in NVDA's settings window. The focus is left to that window."""
+		gui.mainFrame.popupSettingsDialog(gui.settingsDialogs.NVDASettingsDialog, GithubStatMonitorSettingsPanel)
 
 	def _showInfo(self):
 		row = self._focusedRow()

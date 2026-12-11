@@ -6,6 +6,8 @@
 * "Open on GitHub" has a button and the shortcut Ctrl+O. "Download file" has a button and the shortcut Ctrl+D, and Enter on a file downloads it.
 * Add... fills in the repository you copied, when the clipboard holds a repository address or owner/name that is not in the list yet.
 * The list of the files of a release has a Size column.
+* NVDA menu > Tools > GitHub Stat Monitor... opens the statistics window with every repository.
+* The statistics window has a Settings button that opens the settings of the add-on.
 
 ## 0.7.0
 

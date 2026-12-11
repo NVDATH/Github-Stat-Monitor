@@ -487,3 +487,31 @@ def test_newReleasesCanBeAskedAboutInDialogs(tmp_path, monkeypatch):
 		assert len(plugin._pendingAlerts) == 2 and started == []
 	finally:
 		plugin.terminate()
+
+
+def test_toolsMenuItemOpensTheWindowWithEveryRepository(tmp_path):
+	tray = sys.modules["gui"].mainFrame.sysTrayIcon
+	package, plugin = makePlugin(tmp_path)
+	original = useFakeWindow(package)
+	try:
+		assert [item.label for item in tray.toolsMenu.items] == ["GitHub Stat &Monitor..."]
+		item = tray.toolsMenu.items[0]
+		plugin.store.setRepos(["a/one"])
+		plugin.store.applyResult("a/one", okResult([release(1, "v1", [asset(1, 5)])]), 1)
+		FAKE.conf["githubStatMonitor"]["listed"] = "changed"
+		tray.bound[id(item)](None)
+		assert len(FakeWindow.made) == 1 and FakeWindow.made[0]["onlyChanged"] is False and FakeWindow.made[0]["repos"] == 1
+	finally:
+		package.ResultsDialog.instance = None
+		package.ResultsDialog = original
+		plugin.terminate()
+	assert tray.toolsMenu.items == [] and tray.bound == {}
+
+
+def test_pluginWorksWithoutAToolsMenu(tmp_path, monkeypatch):
+	monkeypatch.delattr(sys.modules["gui"].mainFrame, "sysTrayIcon")
+	package, plugin = makePlugin(tmp_path)
+	try:
+		assert plugin._menuItem is None
+	finally:
+		plugin.terminate()

@@ -74,6 +74,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		# Releases waiting for a dialog, and whether the dialogs are being shown.
 		self._pendingAlerts = []
 		self._alertOpen = False
+		self._menuItem = None
 		settings.registerConfig()
 		self.store = Store(os.path.join(globalVars.appArgs.configPath, "githubStatMonitor.json"))
 		self.store.load()
@@ -87,6 +88,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		)
 		self._applySettings()
 		gui.settingsDialogs.NVDASettingsDialog.categoryClasses.append(GithubStatMonitorSettingsPanel)
+		self._addToolsMenuItem()
 		config.post_configProfileSwitch.register(self._applySettings)
 		self.monitor.start()
 
@@ -102,6 +104,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		except ValueError:
 			pass
 		self.monitor.stop()
+		self._removeToolsMenuItem()
 		self._stopBeeper()
 		dialog = ResultsDialog.instance
 		if dialog is not None:
@@ -137,6 +140,32 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 					return
 				guard["last"] = row
 		nextHandler()
+
+	# Tools menu
+
+	def _addToolsMenuItem(self):
+		try:
+			trayIcon = gui.mainFrame.sysTrayIcon
+			# Translators: Item of the Tools menu of NVDA that opens the statistics window with every repository.
+			self._menuItem = trayIcon.toolsMenu.Append(wx.ID_ANY, _("GitHub Stat &Monitor..."))
+			trayIcon.Bind(wx.EVT_MENU, self._onMenuItem, self._menuItem)
+		except Exception:
+			self._menuItem = None
+			log.warning("GithubStatMonitor: could not add the item to the Tools menu", exc_info=True)
+
+	def _removeToolsMenuItem(self):
+		if self._menuItem is None:
+			return
+		try:
+			trayIcon = gui.mainFrame.sysTrayIcon
+			trayIcon.Unbind(wx.EVT_MENU, source=self._menuItem)
+			trayIcon.toolsMenu.Remove(self._menuItem)
+		except Exception:
+			log.debugWarning("GithubStatMonitor: could not remove the item of the Tools menu", exc_info=True)
+		self._menuItem = None
+
+	def _onMenuItem(self, evt):
+		self._showResults(force=True)
 
 	# Settings
 

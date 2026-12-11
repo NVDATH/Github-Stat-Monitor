@@ -8,6 +8,7 @@ No keyboard shortcuts are assigned by default. Assign them in NVDA menu > Prefer
 
 * **Checks GitHub now for the latest download counts**: fetches every repository right away. A short beep repeats while it works, and the result is spoken when it is done.
 * **Shows the stored download counts**: opens the statistics window with the data fetched most recently. If nothing was fetched yet, it fetches first and then opens the window. When the settings list only the repositories that changed and none did, it says so instead. **Press it twice quickly** to open the window anyway, with every repository, for example to add or remove repositories.
+* **NVDA menu > Tools > GitHub Stat Monitor...** opens the statistics window with every repository, like pressing the second command twice quickly, so the window can be reached without assigning a gesture.
 
 ## Settings
 
@@ -39,6 +40,7 @@ One list that works like folders. The title tells when the data was fetched, and
 * The **Info** button, or "Info..." in the context menu, opens a read-only window with what the add-on knows about the focused row, without sending any new request to GitHub. For a repository: its address, when it was last fetched, the number of releases, the downloads of all releases and of the latest one, and the list of its releases with their dates and downloads, which shows how regularly new ones come out. For a release: when it was published (in UTC), its address, its downloads, and the size and downloads of each file. For a file: its size, downloads and release. The window has buttons to open the page on GitHub in the web browser, to start the download of a file, and to copy the text.
 * The button "Show all repositories" or "Show only changed" switches what is listed, and **Sort** opens a menu for the order by downloads. The switch only applies to this window, while the order you choose is kept like the setting. Moving repositories needs every repository listed, in the order of the list. After a button or the menu, the focus goes back to the list.
 * The status bar tells how many "GitHub requests" were used out of the allowed number, and when the count resets. It shows the state at the last request.
+* The **Settings** button opens the settings of the add-on in NVDA's settings window. It is not there when the window was opened from those settings.
 * **Copy** puts the visible rows on the clipboard as text. **Close** (or Escape) closes the window, and the repositories are then marked as seen if the settings say so.
 
 ## GitHub limits

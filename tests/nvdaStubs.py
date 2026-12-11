@@ -58,15 +58,49 @@ class FakeAction:
 		self.handlers.remove(handler)
 
 
+class FakeToolsMenu:
+	def __init__(self):
+		self.items = []
+
+	def Append(self, itemId, label):
+		item = types.SimpleNamespace(label=label, id=900 + len(self.items))
+		item.GetId = lambda: item.id
+		self.items.append(item)
+		return item
+
+	def Remove(self, item):
+		self.items.remove(item)
+
+
+class FakeSysTrayIcon:
+	def __init__(self):
+		self.toolsMenu = FakeToolsMenu()
+		# Handlers by the id() of their menu item, which is not hashable.
+		self.bound = {}
+
+	def Bind(self, event, handler, source=None, id=None):
+		self.bound[id_(source)] = handler
+
+	def Unbind(self, event, source=None, id=None):
+		self.bound.pop(id_(source), None)
+
+
+id_ = id
+
+
 class FakeMainFrame:
 	def __init__(self):
 		self.calls = []
+		self.sysTrayIcon = FakeSysTrayIcon()
 
 	def prePopup(self):
 		self.calls.append("pre")
 
 	def postPopup(self):
 		self.calls.append("post")
+
+	def popupSettingsDialog(self, dialog, *args):
+		self.calls.append(("settings", dialog, args))
 
 
 def install(configPath="."):
