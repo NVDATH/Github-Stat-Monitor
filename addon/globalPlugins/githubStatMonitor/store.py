@@ -4,6 +4,7 @@
 
 import json
 import os
+import shutil
 import threading
 
 STORE_VERSION = 1
@@ -181,6 +182,8 @@ class Store:
 		self._rate = None
 		self._lastCheck = 0.0
 		self.loadError = None
+		# Where a copy of a file that could not be read was kept, or None.
+		self.backupPath = None
 
 	# Persistence
 
@@ -201,6 +204,7 @@ class Store:
 			track = _cleanTrack(raw.get("track"))
 		except (OSError, ValueError, AttributeError, TypeError) as error:
 			self.loadError = error
+			self.backupPath = self._keepCopy()
 			return
 		with self._lock:
 			self._repos = repos
@@ -209,6 +213,15 @@ class Store:
 			self._rate = rate
 			self._track = track
 			self._lastCheck = lastCheck
+
+	def _keepCopy(self):
+		"""Copy a file that could not be read to <file>.bak, because the next save replaces it. Returns the path or None."""
+		backup = self._path + ".bak"
+		try:
+			shutil.copy2(self._path, backup)
+		except OSError:
+			return None
+		return backup
 
 	def save(self):
 		"""Write the file atomically. Raises OSError when it cannot."""

@@ -128,6 +128,36 @@ def test_corruptFileStartsEmpty(tmp_path):
 	assert store2.repos == [] and store2.loadError is not None
 
 
+def test_aFileThatCannotBeReadIsKeptAsACopyBeforeTheNextSaveReplacesIt(tmp_path, monkeypatch):
+	path = tmp_path / "s.json"
+	path.write_text("{not json", encoding="utf-8")
+	store = Store(str(path))
+	store.load()
+	assert store.loadError is not None and store.backupPath == str(path) + ".bak"
+	assert open(store.backupPath, encoding="utf-8").read() == "{not json"
+	store.setRepos(["a/b"])
+	store.save()  # the damaged file is replaced, the copy stays
+	assert json.load(open(str(path), encoding="utf-8"))["repos"] == ["a/b"]
+	assert open(store.backupPath, encoding="utf-8").read() == "{not json"
+	# A file that reads well, or no file at all, leaves no copy.
+	good = Store(str(path))
+	good.load()
+	assert good.loadError is None and good.backupPath is None
+	missing = Store(str(tmp_path / "none.json"))
+	missing.load()
+	assert missing.backupPath is None and not os.path.exists(str(tmp_path / 'none.json.bak'))
+	# When the copy cannot be made the loading still goes on.
+	broken = tmp_path / "t.json"
+	broken.write_text("[", encoding="utf-8")
+	def refuse(source, target):
+		raise OSError("no space")
+	import shutil
+	monkeypatch.setattr(shutil, "copy2", refuse)
+	other = Store(str(broken))
+	other.load()
+	assert other.loadError is not None and other.backupPath is None and other.repos == []
+
+
 # aliases and rate limit state
 
 def test_entriesAliasesAndOrder():

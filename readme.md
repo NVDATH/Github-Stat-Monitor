@@ -45,11 +45,11 @@ One list that works like folders. The title tells when the data was fetched, and
 
 ## GitHub limits
 
-Without signing in, GitHub allows 60 requests per hour from one internet address, and this add-on uses one request per repository for each check. With 5 repositories, a check every 5 minutes would reach the limit. The settings warn you when the chosen interval and number of repositories are likely to do that. When GitHub refuses a request, background checks pause until the time GitHub gives, and "check now" tells you when to try again.
+Without signing in, GitHub allows 60 requests per hour from one internet address, and this add-on uses one request per repository for each check. What is followed for a repository, its download statistics, its new releases or both, does not change that cost. With 5 repositories, a check every 5 minutes would reach the limit, while 20 repositories checked every hour use 20 requests per hour. Other programs on the same internet connection that use GitHub without signing in share the same 60. The add-on does not use a GitHub token for now. The settings warn you when the chosen interval and number of repositories are likely to do that. When GitHub refuses a request, background checks pause until the time GitHub gives, and "check now" tells you when to try again.
 
 ## Data
 
-The fetched data, the names you gave, the order and the "last viewed" counts are stored in `githubStatMonitor.json` in NVDA's configuration folder. Releases that are drafts are not visible without signing in, so they are not counted.
+The fetched data, the names you gave, the order and the "last viewed" counts are stored in `githubStatMonitor.json` in NVDA's configuration folder. Releases that are drafts are not visible without signing in, so they are not counted. If this file cannot be read, for example because it was damaged, a copy of it is kept as `githubStatMonitor.json.bak` before the add-on starts again from an empty list, so the repositories can be recovered by hand.
 
 ## About this add-on
 

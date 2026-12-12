@@ -8,7 +8,7 @@ def _(x):
 addon_info = {
     # The add-on ID. It cannot change after the first release: users would stop receiving updates.
     "addon_name": "GithubStatMonitor",
-    "addon_version": "0.8.0",
+    "addon_version": "1.0.0",
     # Translators: Summary for this add-on
     "addon_summary": _("GitHub Stat Monitor"),
     # Translators: Long description to be shown for this add-on on add-on information from add-ons manager
@@ -38,12 +38,10 @@ Features:
     # Do not edit by hand; edit changelog.md instead and re-run the sync script.
     "addon_changelog": _(
         # CHANGELOG-START
-        """* What is followed for a repository is chosen with two check items in the context menu, "Watch download statistics" and "Watch new releases", instead of a dialog.
-* "Open on GitHub" has a button and the shortcut Ctrl+O. "Download file" has a button and the shortcut Ctrl+D, and Enter on a file downloads it.
-* Add... fills in the repository you copied, when the clipboard holds a repository address or owner/name that is not in the list yet.
-* The list of the files of a release has a Size column.
-* NVDA menu > Tools > GitHub Stat Monitor... opens the statistics window with every repository.
-* The statistics window has a Settings button that opens the settings of the add-on."""
+        """* First release of GitHub Stat Monitor.
+* Checks the download counts of the GitHub releases of the repositories you add, in the background or when you ask, and tells you which ones had new downloads or a new release since you last looked.
+* One window that works like folders: repositories, their releases and their files. Refresh, add, rename, sort and reorder repositories there, see more about any row in an Info window, and open its page on GitHub or start a download in your web browser.
+* Choose for each repository whether to follow its download statistics, its new releases, or both, and optionally get an alert when a new release appears."""
         # CHANGELOG-END
     ),
 }

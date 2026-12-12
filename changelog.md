@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.0
+
+* First release of GitHub Stat Monitor.
+* Checks the download counts of the GitHub releases of the repositories you add, in the background or when you ask, and tells you which ones had new downloads or a new release since you last looked.
+* One window that works like folders: repositories, their releases and their files. Refresh, add, rename, sort and reorder repositories there, see more about any row in an Info window, and open its page on GitHub or start a download in your web browser.
+* Choose for each repository whether to follow its download statistics, its new releases, or both, and optionally get an alert when a new release appears.
+
 ## 0.8.0
 
 * What is followed for a repository is chosen with two check items in the context menu, "Watch download statistics" and "Watch new releases", instead of a dialog.

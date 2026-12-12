@@ -79,7 +79,10 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		self.store = Store(os.path.join(globalVars.appArgs.configPath, "githubStatMonitor.json"))
 		self.store.load()
 		if self.store.loadError is not None:
-			log.warning("GithubStatMonitor: could not read the stored data: %r" % (self.store.loadError,))
+			log.warning(
+				"GithubStatMonitor: could not read the stored data: %r (copy kept as: %s)"
+				% (self.store.loadError, self.store.backupPath)
+			)
 		settings.runtime.store = self.store
 		settings.runtime.onChanged = self._applySettings
 		settings.runtime.openWindow = self._openWindowFromSettings
