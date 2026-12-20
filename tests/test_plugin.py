@@ -78,6 +78,15 @@ def test_settingsHelpers():
 	assert settings.INTERVAL_MINUTES[settings.nearestInterval(60)] == 60
 
 
+def test_requestsPerHourAndTheSuggestedInterval():
+	from githubStatMonitor import settings
+	assert settings.requestsPerHour(12, 10) == 72 and settings.requestsPerHour(12, 0) == 0
+	assert settings.suggestInterval(12) == 15  # 48 requests per hour, the most that is allowed for checks
+	assert settings.suggestInterval(5) == 10 and settings.suggestInterval(20) == 30
+	assert settings.suggestInterval(1) == 5 and settings.suggestInterval(0) == 5
+	assert settings.suggestInterval(4000) is None
+
+
 def makePlugin(tmp_path):
 	sys.modules["globalVars"].appArgs.configPath = str(tmp_path)
 	FAKE.conf.clear()
@@ -174,7 +183,12 @@ def test_manualCheckSummaryAndBeeper(tmp_path):
 		FAKE.beeps.clear()
 		plugin.script_checkNow(None)
 		assert done.wait(5)
-		assert FAKE.beeps and FAKE.beeps[0] == (600, 40)  # progress beep at the start
+		import time
+		for attempt in range(200):  # the beeper begins when GitHub has answered, in a thread of its own
+			if FAKE.beeps:
+				break
+			time.sleep(0.01)
+		assert FAKE.beeps and FAKE.beeps[0] == (600, 40)  # progress beep, after the first answer
 		assert FAKE.messages[-1] == "No changes since last viewed"
 		assert plugin._beeper is None
 		# A second check while the first is gone works; a growth is reported.
@@ -183,6 +197,47 @@ def test_manualCheckSummaryAndBeeper(tmp_path):
 		plugin.script_checkNow(None)
 		assert done.wait(5)
 		assert FAKE.messages[-1] == "Changed since last viewed: 2 of 2"
+	finally:
+		plugin.terminate()
+
+
+def test_theProgressBeepIsSilentWhenTheCheckIsRefusedBecauseOfTheLimit(tmp_path):
+	import time
+	from githubStatMonitor.client import FetchResult
+	package, plugin = makePlugin(tmp_path)
+	try:
+		plugin.store.setRepos(["a/one", "a/two"])
+		done = threading.Event()
+		original = plugin._onCycleDone
+
+		def wrapped(result):
+			original(result)
+			done.set()
+		plugin.monitor._onCycleDone = wrapped
+		# A limit that is already known: no request is sent, so nothing answers and nothing beeps.
+		plugin.monitor._blockedUntil = time.time() + 600
+		FAKE.messages.clear()
+		FAKE.beeps.clear()
+		plugin.script_checkNow(None)
+		assert done.wait(5)
+		time.sleep(0.2)
+		assert FAKE.beeps == [] and FAKE.messages[-1].startswith("GitHub rate limit reached")
+		assert plugin._beeper is None
+		# The first request is refused: the same.
+		plugin.monitor._blockedUntil = 0
+
+		def refuse(name, etag=None):
+			result = FetchResult("rateLimited")
+			result.errorKind = "rateLimited"
+			result.rateReset = int(time.time()) + 600
+			return result
+		plugin.monitor._fetch = refuse
+		done.clear()
+		FAKE.messages.clear()
+		plugin.script_checkNow(None)
+		assert done.wait(5)
+		time.sleep(0.2)
+		assert FAKE.beeps == [] and FAKE.messages[-1].startswith("GitHub rate limit reached")
 	finally:
 		plugin.terminate()
 
@@ -436,10 +491,12 @@ class FakeMessageDialog:
 class FakeInfo:
 	shown = []
 	links = []
+	files = []
 
-	def __init__(self, parent, title, text, address=None, download=None):
+	def __init__(self, parent, title, text, address=None, download=None, files=None):
 		FakeInfo.shown.append((title, text))
 		FakeInfo.links.append((address, download))
+		FakeInfo.files.append(files)
 
 	def ShowModal(self):
 		return 0
@@ -471,6 +528,10 @@ def test_newReleasesCanBeAskedAboutInDialogs(tmp_path, monkeypatch):
 		]
 		assert [title for title, text in FakeInfo.shown] == ["Information: Alpha, v2"]  # only the first was said yes to
 		assert FakeInfo.links == [("https://github.com/Owner/alpha/releases/tag/v2", None)]
+		assert FakeInfo.files == [[(
+			"file1.nvda-addon", "5", "1000 bytes",
+			"https://github.com/Owner/alpha/releases/download/v2/file1.nvda-addon",
+		)]]
 		assert plugin._pendingAlerts == [] and not plugin._alertOpen and FAKE.messages == []
 		assert FAKE.mainFrame.calls.count("pre") == FAKE.mainFrame.calls.count("post") == 3
 		# A release that is not stored any more has no details to show.

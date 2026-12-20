@@ -33,9 +33,10 @@ class CycleResult:
 
 class Monitor:
 	def __init__(self, store, getInterval, onCycleDone, onError=None, fetch=None, clock=None,
-			startupDelay=STARTUP_DELAY):
+			startupDelay=STARTUP_DELAY, onFetched=None):
 		"""getInterval() returns seconds (0 = background checks off); onCycleDone(result) is called
-		from a worker thread after every cycle that was not aborted."""
+		from a worker thread after every cycle that was not aborted. onFetched(fetched, manual), when given,
+		is called from the worker thread after every request, with its result."""
 		self._store = store
 		self._getInterval = getInterval
 		self._onCycleDone = onCycleDone
@@ -43,6 +44,7 @@ class Monitor:
 		self._fetch = fetch or client.fetchReleases
 		self._clock = clock or time.time
 		self._startupDelay = startupDelay
+		self._onFetched = onFetched
 		self._cycleLock = threading.Lock()
 		self._stop = threading.Event()
 		self._wake = threading.Event()
@@ -51,6 +53,12 @@ class Monitor:
 		# Not the time of the last check: one check is made shortly after start, whenever the last one was.
 		self._lastRun = 0.0
 		self._blockedUntil = 0.0
+		# Where the next round over every repository starts: the one that a limit of GitHub stopped the previous round at.
+		self._resumeAt = None
+		# A limit reached before NVDA was restarted still holds until GitHub's counter resets.
+		rate = store.rate
+		if rate and rate["remaining"] <= 0 and rate["reset"] > self._clock():
+			self._blockedUntil = float(rate["reset"])
 
 	def start(self):
 		self._startedAt = self._clock()
@@ -124,6 +132,12 @@ class Monitor:
 				self._onError(error)
 		return result
 
+	def _spentUntil(self, fetched, now):
+		"""The time GitHub's counter resets when the response says that no request is left until then, else 0."""
+		if fetched.rateRemaining == 0 and fetched.rateReset and fetched.rateReset > now:
+			return max(float(fetched.rateReset), now + RATE_LIMIT_MIN_WAIT)
+		return 0
+
 	def _runCycle(self, result, names=None):
 		now = self._clock()
 		if now < self._blockedUntil:
@@ -133,13 +147,26 @@ class Monitor:
 		if names is not None:
 			wanted = {name.lower() for name in names}
 			repos = [name for name in repos if name.lower() in wanted]
-		for name in repos:
+		elif self._resumeAt is not None:
+			# Carry on where the previous round was stopped, so the repositories at the end of the list are not left behind.
+			keys = [name.lower() for name in repos]
+			if self._resumeAt in keys:
+				start = keys.index(self._resumeAt)
+				repos = repos[start:] + repos[:start]
+		if names is None:
+			self._resumeAt = None
+		for position, name in enumerate(repos):
 			if self._stop.is_set():
 				result.aborted = True
 				break
 			result.checked += 1
 			known = self._store.releaseIds(name)
 			fetched = self._fetch(name, etag=self._store.etag(name))
+			if self._onFetched is not None:
+				try:
+					self._onFetched(fetched, result.manual)
+				except Exception as error:
+					self._onError(error)
 			now = self._clock()
 			changed = self._store.applyResult(name, fetched, now)
 			if fetched.rateRemaining is not None and fetched.rateReset:
@@ -157,6 +184,15 @@ class Monitor:
 					for release in fetched.releases:
 						if release["id"] not in known:
 							result.newReleases.append((name, release["id"], release["tag"], release["prerelease"]))
+				until = self._spentUntil(fetched, now)
+				if until:
+					# That was the last request GitHub allows for now: the next one would be refused.
+					self._blockedUntil = until
+					if position + 1 < len(repos):
+						if names is None:
+							self._resumeAt = repos[position + 1].lower()
+						result.rateLimitedUntil = until
+					break
 				continue
 			result.failed += 1
 			result.errors.append((name, fetched.errorKind, fetched.detail))
@@ -167,6 +203,8 @@ class Monitor:
 					until = now + (fetched.retryAfter or RATE_LIMIT_DEFAULT_WAIT)
 				until = max(until, now + RATE_LIMIT_MIN_WAIT)
 				self._blockedUntil = until
+				if names is None:
+					self._resumeAt = name.lower()
 				result.rateLimitedUntil = until
 				break
 		if result.ok:

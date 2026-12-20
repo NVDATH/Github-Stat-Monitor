@@ -122,6 +122,24 @@ def plainLabel(label):
 	return label.replace("&&", "\0").replace("&", "").replace("\0", "&")
 
 
+# The most requests per hour that background checks should use. GitHub allows 60 without signing in; the rest is
+# left for checks asked for by hand and for other programs on the same internet connection.
+SAFE_REQUESTS_PER_HOUR = 48
+
+
+def requestsPerHour(repos, minutes):
+	"""How many requests per hour a check of every repository at this interval sends (0 when checks are off)."""
+	return repos * 60 / minutes if minutes else 0
+
+
+def suggestInterval(repos):
+	"""The shortest interval of INTERVAL_MINUTES whose checks stay within SAFE_REQUESTS_PER_HOUR, or None."""
+	for minutes in INTERVAL_MINUTES:
+		if minutes and requestsPerHour(repos, minutes) <= SAFE_REQUESTS_PER_HOUR:
+			return minutes
+	return None
+
+
 def intervalLabel(minutes):
 	if minutes == 0:
 		# Translators: A choice for the background check interval: no background checks.

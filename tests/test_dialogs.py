@@ -720,11 +720,13 @@ def test_contextMenuEventOpensTheMenuUnderTheFocusedRowOrAtTheMouse(monkeypatch)
 class FakeInfoDialog:
 	made = []
 	links = []
+	files = []
 	destroyed = 0
 
-	def __init__(self, parent, title, text, address=None, download=None):
+	def __init__(self, parent, title, text, address=None, download=None, files=None):
 		FakeInfoDialog.made.append((title, text))
 		FakeInfoDialog.links.append((address, download))
+		FakeInfoDialog.files.append(files)
 
 	def ShowModal(self):
 		return 0
@@ -909,6 +911,74 @@ def test_infoWindowReceivesTheAddresses(monkeypatch):
 	]
 
 
+def test_theInfoWindowOfAReleaseGetsItsFilesToDownload(monkeypatch):
+	FakeInfoDialog.files = []
+	monkeypatch.setattr(dialogs, "InfoDialog", FakeInfoDialog)
+	window = Window(FakeHost(threeRepos()))
+	window.list.focused = 0
+	window._showInfo()  # a repository has no list of files
+	window.onKeyDown(FakeKey(wx.WXK_RIGHT))
+	window.list.focused = 0
+	window._showInfo()  # a release has
+	window.onKeyDown(FakeKey(wx.WXK_RIGHT))
+	window.list.focused = 0
+	window._showInfo()  # a file is downloaded with its own button
+	base = "https://github.com/o/alpha/releases/download/v2/"
+	assert FakeInfoDialog.files == [
+		[], [("file21.nvda-addon", "5", "1000 bytes", base + "file21.nvda-addon"),
+			 ("file22.nvda-addon", "1", "1000 bytes", base + "file22.nvda-addon")], [],
+	]
+	assert FakeInfoDialog.links[-1][1] == base + "file21.nvda-addon"
+
+
+def test_infoWindowBuildsTheListOfFilesAndDownloadsTheSelectedOne(monkeypatch):
+	from unittest import mock
+	opened = []
+	monkeypatch.setattr(dialogs, "openAddress", opened.append)
+	monkeypatch.setattr(dialogs, "wx", mock.MagicMock())
+	monkeypatch.setattr(dialogs, "_VirtualList", mock.MagicMock())
+
+	class Probe(dialogs.InfoDialog):
+		def __getattr__(self, name):  # the window calls many methods that the stand-in of wx does not have
+			return mock.MagicMock()
+	files = [("a.addon", "5", "1000 bytes", "https://github.com/o/a/releases/download/v1/a.addon"),
+			 ("b.addon", "1", "2.0 KB", "https://github.com/o/a/releases/download/v1/b.addon")]
+	probe = Probe(None, "title", "text", "https://github.com/o/a", None, files)
+	probe.fileList.SetItemCount.assert_called_with(2)
+	probe.fileList.Select.assert_called_with(0)
+	assert probe.getCellText(1, 0) == "b.addon" and probe.getCellText(1, 2) == "2.0 KB"
+	assert probe.getCellText(5, 0) == ""
+	probe.fileList.GetFocusedItem.return_value = 1
+	probe.onDownload(None)
+	assert opened == [files[1][3]]
+	probe.fileList.GetFocusedItem.return_value = -1
+	probe.fileList.GetFirstSelected.return_value = 0
+	probe.onDownload(None)
+	probe._downloadFile(7)  # no such row: nothing happens
+	assert opened == [files[1][3], files[0][3]]
+	# A file row has no list: the button downloads the file the window is about.
+	single = Probe(None, "title", "text", "https://github.com/o/a", "https://github.com/o/a/releases/download/v1/c")
+	assert not hasattr(single, "fileList") or isinstance(single.fileList, mock.MagicMock)
+	single.onDownload(None)
+	assert opened[-1] == "https://github.com/o/a/releases/download/v1/c"
+
+
+def test_infoFilesAreOnlyForReleases():
+	store = threeRepos()
+	view = store.buildView()
+	key = repoKey("o/alpha")
+	base = "https://github.com/o/alpha/releases/download/v2/"
+	release = dialogs.buildRows(view, "latest", False, "repo", (key,))[0]
+	assert dialogs.infoFiles(view, release) == [
+		("file21.nvda-addon", "5", "1000 bytes", base + "file21.nvda-addon"),
+		("file22.nvda-addon", "1", "1000 bytes", base + "file22.nvda-addon"),
+	]
+	assert dialogs.infoFiles(view, dialogs.buildRows(view, "latest", False, "repo")[0]) == []
+	assert dialogs.infoFiles(view, dialogs.buildRows(view, "latest", False, "repo", (key, 2))[0]) == []
+	gone = types.SimpleNamespace(repo="o/alpha", kind="release", releaseId=99, assetId=None)
+	assert dialogs.infoFiles(view, gone) == []
+
+
 def test_watchItemsInTheContextMenuTurnWhatIsFollowedOnAndOff(monkeypatch):
 	host = FakeHost(threeRepos())
 	window = Window(host)
@@ -1026,6 +1096,57 @@ def test_addOffersTheRepositoryFoundOnTheClipboard(monkeypatch):
 	monkeypatch.setattr(wx, "MessageBox", lambda *args: None, raising=False)
 	window._add()
 	assert asked == ["a/b", ""]
+
+
+class FakeQuestion:
+	answer = None
+	made = []
+	labels = None
+
+	def __init__(self, parent, message, title, style):
+		FakeQuestion.made.append(message)
+
+	def SetYesNoLabels(self, yes, no):
+		FakeQuestion.labels = (yes, no)
+
+	def ShowModal(self):
+		return FakeQuestion.answer
+
+	def Destroy(self):
+		pass
+
+
+def test_theSettingsOfferAnIntervalThatFitsTheNumberOfRepositories(monkeypatch):
+	chosen = []
+	panel = types.SimpleNamespace(intervalChoice=types.SimpleNamespace(SetSelection=chosen.append))
+	check = dialogs.GithubStatMonitorSettingsPanel._checkRequestRate
+	monkeypatch.setattr(wx, "MessageDialog", FakeQuestion, raising=False)
+	boxes = []
+	monkeypatch.setattr(wx, "MessageBox", lambda *args: boxes.append(args[0]), raising=False)
+	FakeQuestion.made = []
+	# Nothing to say when the checks stay within what is allowed, or are off.
+	conf = {"interval": 15}
+	for repos, interval in ((12, 15), (3, 10), (12, 0)):
+		check(panel, conf, repos, interval)
+	assert FakeQuestion.made == [] and boxes == [] and chosen == [] and conf == {"interval": 15}
+	# 12 repositories every 10 minutes: 72 requests per hour. Refusing the offer changes nothing.
+	conf = {"interval": 10}
+	FakeQuestion.answer = wx.ID_NO
+	check(panel, conf, 12, 10)
+	assert conf == {"interval": 10} and chosen == []
+	assert FakeQuestion.labels == ("&Use 15 minutes", "&Keep 10 minutes")
+	assert "12 repositories checked every 10 minutes, about 72 requests per hour" in FakeQuestion.made[0]
+	assert "Checking every 15 minutes sends about 48 requests per hour" in FakeQuestion.made[0]
+	# Accepting it changes the setting and the control.
+	FakeQuestion.answer = wx.ID_YES
+	check(panel, conf, 12, 10)
+	from githubStatMonitor import settings
+	assert conf["interval"] == 15 and chosen == [settings.nearestInterval(15)]
+	# When no interval fits there is nothing to offer, only the warning.
+	FakeQuestion.made = []
+	check(panel, conf, 4000, 1440)
+	assert FakeQuestion.made == [] and len(boxes) == 1 and "4000 repositories" in boxes[0]
+	assert conf["interval"] == 15
 
 
 def test_settingsButtonOpensTheSettingsOfTheAddon():

@@ -21,7 +21,7 @@ from logHandler import log
 
 from . import settings
 from .dialogs import (
-	GithubStatMonitorSettingsPanel, InfoDialog, ResultsDialog, errorText, infoLinks, infoText,
+	GithubStatMonitorSettingsPanel, InfoDialog, ResultsDialog, errorText, infoFiles, infoLinks, infoText,
 )
 from .monitor import Monitor
 from .rows import Row, buildRows, shownName
@@ -37,26 +37,40 @@ FOCUS_GUARD_SECONDS = 0.6
 
 
 class _ProgressBeeper:
-	"""Beeps every couple of seconds while a manual check runs.
+	"""Beeps every couple of seconds while a manual check runs, from the moment GitHub answers the first request.
 
-	The thread only decides when; the beep itself is queued to NVDA's main thread.
+	A check that is refused because of GitHub's limit makes no beep: either no request is sent or the answer is a
+	refusal. The thread only decides when; the beep itself is queued to NVDA's main thread.
 	"""
 
 	def __init__(self):
 		self._stop = threading.Event()
+		self._answered = threading.Event()
+		self._wasAnswered = False
 		self._thread = threading.Thread(target=self._run, name="GithubStatMonitorBeeper", daemon=True)
 
 	def start(self):
 		self._thread.start()
 
+	def answered(self):
+		"""GitHub answered a request without refusing it: the beeping begins."""
+		self._wasAnswered = True
+		self._answered.set()
+
 	def stop(self):
 		self._stop.set()
+		# Wakes the thread when no answer came.
+		self._answered.set()
 
 	def _run(self):
+		self._answered.wait()
+		if not self._wasAnswered:
+			return
 		while True:
 			queueHandler.queueFunction(queueHandler.eventQueue, tones.beep, PROGRESS_PITCH, PROGRESS_LENGTH)
 			if self._stop.wait(PROGRESS_INTERVAL):
 				break
+
 
 
 class GlobalPlugin(globalPluginHandler.GlobalPlugin):
@@ -88,6 +102,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		settings.runtime.openWindow = self._openWindowFromSettings
 		self.monitor = Monitor(
 			self.store, lambda: self._intervalSeconds, self._onCycleDone, onError=self._onMonitorError,
+			onFetched=self._onFetched,
 		)
 		self._applySettings()
 		gui.settingsDialogs.NVDASettingsDialog.categoryClasses.append(GithubStatMonitorSettingsPanel)
@@ -175,6 +190,12 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 	def _applySettings(self, *args, **kwargs):
 		self._intervalSeconds = settings.get("interval") * 60
 		self.monitor.reschedule()
+
+	def _onFetched(self, fetched, manual):
+		"""Runs in a worker thread after every request: the progress beep begins with the first answer that is not a refusal."""
+		beeper = self._beeper
+		if manual and beeper is not None and fetched.status != "rateLimited":
+			beeper.answered()
 
 	def _onMonitorError(self, error):
 		log.error("GithubStatMonitor: check failed", exc_info=error)
@@ -374,7 +395,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		gui.mainFrame.prePopup()
 		try:
 			address, download = infoLinks(view, row)
-			dialog = InfoDialog(gui.mainFrame, info[0], info[1], address, download)
+			dialog = InfoDialog(gui.mainFrame, info[0], info[1], address, download, infoFiles(view, row))
 			try:
 				dialog.ShowModal()
 			finally:

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.1
+
+* The settings warn you when the background checks would use more than 48 of the 60 requests per hour that GitHub allows without signing in, and offer the shortest interval that fits the number of repositories. You can take the offer or keep your choice.
+* When GitHub's limit is reached in the middle of a round of checks, the next round carries on with the repository that was not reached, so the repositories at the end of the list are no longer left behind.
+* Checks stop before a request that GitHub would refuse, and background checks still wait for the reset after NVDA is restarted.
+* The Info window of a release lists its files, and a file can be downloaded from the list with Enter or the Download file button. The alert for a new release opens this window.
+* The progress beep of a check you ask for begins when GitHub has answered the first request, so a check refused because of the limit makes no beep before it says when to try again.
+
 ## 1.0.0
 
 * First release of GitHub Stat Monitor.

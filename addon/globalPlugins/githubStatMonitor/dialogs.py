@@ -375,6 +375,32 @@ def _releasePage(page, release):
 	return "%s/releases/tag/%s" % (page, urllib.parse.quote(release.tag, safe="/"))
 
 
+def _downloadAddress(page, release, asset):
+	return "%s/releases/download/%s/%s" % (
+		page, urllib.parse.quote(release.tag, safe="/"), urllib.parse.quote(asset.name, safe=""),
+	)
+
+
+def infoFiles(view, row):
+	"""The files of the release of a row, for the list in its information window.
+
+	[(name, downloads, size, download address)], empty for anything but a release that has files.
+	"""
+	if row.kind != "release":
+		return []
+	found = _find(view, row)
+	if found is None or found[1] is None:
+		return []
+	page = GITHUB + found[0].name
+	return [
+		(
+			item.name, countText(item.count, item.delta, False), formatSize(item.size),
+			_downloadAddress(page, found[1], item),
+		)
+		for item in found[1].assets
+	]
+
+
 def infoLinks(view, row):
 	"""(address, download) of a row: its page on GitHub and, for a file, the address that downloads it.
 
@@ -388,10 +414,7 @@ def infoLinks(view, row):
 	if row.kind == "asset":
 		if asset is None:
 			return (None, None)
-		download = "%s/releases/download/%s/%s" % (
-			page, urllib.parse.quote(release.tag, safe="/"), urllib.parse.quote(asset.name, safe=""),
-		)
-		return (_releasePage(page, release), download)
+		return (_releasePage(page, release), _downloadAddress(page, release, asset))
 	if row.kind == "release":
 		if release is None:
 			return (None, None)
@@ -441,29 +464,47 @@ class InfoDialog(wx.Dialog):
 	the results window when this is opened modally from the settings, and it differs between NVDA versions.
 	"""
 
-	def __init__(self, parent, title, text, address=None, download=None):
+	def __init__(self, parent, title, text, address=None, download=None, files=None):
 		super().__init__(parent, title=title, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
 		self._text = text
 		self._address = address
 		self._download = download
+		# [(name, downloads, size, download address)] of a release; the file of a file row is in download.
+		self._files = list(files or [])
 		mainSizer = wx.BoxSizer(wx.VERTICAL)
 		# Translators: Label of the read-only text in the information window.
 		label = wx.StaticText(self, label=_("&Information:"))
 		mainSizer.Add(label, flag=wx.LEFT | wx.RIGHT | wx.TOP, border=8)
+		# With a list of files below it the text is shorter, so the window stays within the screen.
+		textHeight = 200 if self._files else 320
 		self.textCtrl = wx.TextCtrl(
-			self, value=text, style=wx.TE_MULTILINE | wx.TE_READONLY, size=self.FromDIP(wx.Size(560, 320)),
+			self, value=text, style=wx.TE_MULTILINE | wx.TE_READONLY, size=self.FromDIP(wx.Size(560, textHeight)),
 		)
 		mainSizer.Add(self.textCtrl, proportion=1, flag=wx.EXPAND | wx.ALL, border=8)
+		if self._files:
+			# Translators: Label of the list of the files of a release in the information window.
+			mainSizer.Add(wx.StaticText(self, label=_("&Files:")), flag=wx.LEFT | wx.RIGHT, border=8)
+			self.fileList = _VirtualList(
+				self, self, style=wx.LC_REPORT | wx.LC_VIRTUAL | wx.LC_SINGLE_SEL,
+				size=self.FromDIP(wx.Size(560, 110)),
+			)
+			# Translators: Column header in the list of files of the information window.
+			self.fileList.InsertColumn(0, _("Name"), width=self.FromDIP(300))
+			# Translators: Column header in the list of files of the information window.
+			self.fileList.InsertColumn(1, _("Downloads"), width=self.FromDIP(140))
+			# Translators: Column header in the list of files of the information window.
+			self.fileList.InsertColumn(2, _("Size"), width=self.FromDIP(110))
+			mainSizer.Add(self.fileList, flag=wx.EXPAND | wx.ALL, border=8)
 		buttons = wx.BoxSizer(wx.HORIZONTAL)
 		if address:
 			# Translators: Button in the information window that opens the page of what it is about on GitHub, in the web browser.
 			self.webButton = wx.Button(self, label=_("Open on &GitHub"))
 			self.webButton.Bind(wx.EVT_BUTTON, lambda evt: openAddress(self._address))
 			buttons.Add(self.webButton, flag=wx.RIGHT, border=8)
-		if download:
+		if download or self._files:
 			# Translators: Button in the information window that starts the download of the file, in the web browser.
 			self.downloadButton = wx.Button(self, label=_("&Download file"))
-			self.downloadButton.Bind(wx.EVT_BUTTON, lambda evt: openAddress(self._download))
+			self.downloadButton.Bind(wx.EVT_BUTTON, self.onDownload)
 			buttons.Add(self.downloadButton, flag=wx.RIGHT, border=8)
 		self.copyButton = wx.Button(self, label=_("&Copy"))
 		self.closeButton = wx.Button(self, id=wx.ID_CLOSE, label=_("C&lose"))
@@ -474,9 +515,35 @@ class InfoDialog(wx.Dialog):
 		self.SetEscapeId(wx.ID_CLOSE)
 		self.copyButton.Bind(wx.EVT_BUTTON, self.onCopy)
 		self.closeButton.Bind(wx.EVT_BUTTON, lambda evt: self.EndModal(wx.ID_CLOSE))
+		if self._files:
+			self.fileList.Bind(wx.EVT_LIST_ITEM_ACTIVATED, lambda evt: self._downloadFile(evt.GetIndex()))
+			self.fileList.SetItemCount(len(self._files))
+			# A file is selected before the window is shown, so the button has one to download.
+			self.fileList.Select(0)
+			self.fileList.Focus(0)
 		# Focus is given once, before the window is shown.
 		self.textCtrl.SetInsertionPoint(0)
 		self.textCtrl.SetFocus()
+
+	def getCellText(self, item, column):
+		try:
+			return self._files[item][column]
+		except IndexError:
+			return ""
+
+	def _downloadFile(self, index):
+		if 0 <= index < len(self._files):
+			openAddress(self._files[index][3])
+
+	def onDownload(self, evt):
+		"""Download the focused file of the list, or the file the window is about."""
+		if not self._files:
+			openAddress(self._download)
+			return
+		index = self.fileList.GetFocusedItem()
+		if index < 0:
+			index = self.fileList.GetFirstSelected()
+		self._downloadFile(index)
 
 	def onCopy(self, evt):
 		if api.copyToClip(self._text):
@@ -1153,7 +1220,7 @@ class ResultsDialog(wx.Dialog):
 		if info is None:
 			return
 		address, download = infoLinks(self._view, row)
-		dialog = InfoDialog(self, info[0], info[1], address, download)
+		dialog = InfoDialog(self, info[0], info[1], address, download, infoFiles(self._view, row))
 		try:
 			dialog.ShowModal()
 		finally:
@@ -1274,11 +1341,22 @@ class GithubStatMonitorSettingsPanel(gui.settingsDialogs.SettingsPanel):
 		conf["releaseKinds"] = settings.RELEASE_KIND_CHOICES[max(0, self.kindChoice.GetSelection())][0]
 		conf["showChange"] = self.changeCheck.GetValue()
 		conf["markSeenOnClose"] = self.seenCheck.GetValue()
-		if settings.runtime.onChanged:
-			settings.runtime.onChanged()
 		store = settings.runtime.store
 		repos = len(store.repos) if store is not None else 0
-		if interval and repos * 60 / interval > 50:
+		self._checkRequestRate(conf, repos, interval)
+		if settings.runtime.onChanged:
+			settings.runtime.onChanged()
+
+	def _checkRequestRate(self, conf, repos, interval):
+		"""Warn when the checks would use too much of what GitHub allows, and offer an interval that fits.
+
+		Accepting the offer changes the interval in the control and in the configuration.
+		"""
+		if not interval or settings.requestsPerHour(repos, interval) <= settings.SAFE_REQUESTS_PER_HOUR:
+			return
+		requests = int(settings.requestsPerHour(repos, interval))
+		suggested = settings.suggestInterval(repos)
+		if suggested is None:
 			wx.MessageBox(
 				# Translators: Warning shown after saving settings. {repos} is the number of repositories,
 				# {interval} is the check interval such as "5 minutes", {requests} is a number of requests per hour.
@@ -1286,10 +1364,43 @@ class GithubStatMonitorSettingsPanel(gui.settingsDialogs.SettingsPanel):
 					"With {repos} repositories checked every {interval}, about {requests} requests per hour "
 					"would be sent. GitHub allows 60 requests per hour without signing in, so some checks "
 					"may be refused. Choose a longer interval or fewer repositories."
-				).format(
-					repos=repos, interval=settings.intervalLabel(interval),
-					requests=int(repos * 60 / interval),
-				),
+				).format(repos=repos, interval=settings.intervalLabel(interval), requests=requests),
 				# Translators: Title of a warning message.
 				_("Warning"), wx.OK | wx.ICON_WARNING, self,
 			)
+			return
+		dialog = wx.MessageDialog(
+			self,
+			# Translators: Question shown after saving settings when the check interval is too short for the number of
+			# repositories. {repos} is the number of repositories, {interval} is the chosen interval such as "10 minutes",
+			# {requests} is the number of requests per hour it would send, {suggested} is the interval offered such as
+			# "15 minutes" and {suggestedRequests} is the number of requests per hour that one sends.
+			_(
+				"With {repos} repositories checked every {interval}, about {requests} requests per hour "
+				"would be sent. GitHub allows 60 requests per hour without signing in, so some repositories "
+				"would have to wait for their turn.\n\nChecking every {suggested} sends about "
+				"{suggestedRequests} requests per hour, which leaves room for checks you ask for. "
+				"Which do you want?"
+			).format(
+				repos=repos, interval=settings.intervalLabel(interval), requests=requests,
+				suggested=settings.intervalLabel(suggested),
+				suggestedRequests=int(settings.requestsPerHour(repos, suggested)),
+			),
+			# Translators: Title of a warning message.
+			_("Warning"), wx.YES_NO | wx.YES_DEFAULT | wx.ICON_WARNING,
+		)
+		try:
+			dialog.SetYesNoLabels(
+				# Translators: Button of the question about a check interval that is too short: take the interval
+				# offered. {interval} is such as "15 minutes". The & marks the access key.
+				_("&Use {interval}").format(interval=settings.intervalLabel(suggested)),
+				# Translators: Button of the question about a check interval that is too short: keep the chosen
+				# interval. {interval} is such as "10 minutes". The & marks the access key.
+				_("&Keep {interval}").format(interval=settings.intervalLabel(interval)),
+			)
+			answer = dialog.ShowModal()
+		finally:
+			dialog.Destroy()
+		if answer == wx.ID_YES:
+			conf["interval"] = suggested
+			self.intervalChoice.SetSelection(settings.nearestInterval(suggested))

@@ -307,6 +307,131 @@ def test_noNewReleaseIsFoundForARepositoryWhoseReleasesAreNotFollowed():
 	assert [item[0] for item in result.newReleases] == ["a/one"]
 
 
+def test_aRoundStoppedByTheLimitCarriesOnWhereItStopped():
+	clock = Clock(1000.0)
+	calls = []
+	state = {"n": 0}
+
+	def fetch(name, etag=None):
+		calls.append(name)
+		state["n"] += 1
+		if state["n"] == 3:
+			result = FetchResult("rateLimited")
+			result.errorKind = "rateLimited"
+			result.rateReset = 5000
+			return result
+		return fetchOk(name)
+	store, monitor, done = makeMonitor(fetch, repos=("a/one", "a/two", "a/three", "a/four"), clock=clock)
+	first = monitor._cycle(True)
+	assert calls == ["a/one", "a/two", "a/three"] and first.rateLimitedUntil == 5000
+	clock.now = 5001
+	calls.clear()
+	monitor._cycle(True)
+	assert calls == ["a/three", "a/four", "a/one", "a/two"]  # the ones not reached come first
+	calls.clear()
+	monitor._cycle(True)
+	assert calls == ["a/one", "a/two", "a/three", "a/four"]  # that round was whole, so the next starts at the top
+
+
+def test_aRefreshOfNamedRepositoriesDoesNotMoveWhereTheNextRoundStarts():
+	clock = Clock(1000.0)
+	calls = []
+	state = {"n": 0}
+
+	def fetch(name, etag=None):
+		calls.append(name)
+		state["n"] += 1
+		if state["n"] == 2:
+			result = FetchResult("rateLimited")
+			result.errorKind = "rateLimited"
+			result.rateReset = 5000
+			return result
+		return fetchOk(name)
+	store, monitor, done = makeMonitor(fetch, repos=("a/one", "a/two", "a/three"), clock=clock)
+	monitor._cycle(True)  # refused at a/two
+	clock.now = 5001
+	calls.clear()
+	monitor._cycle(True, False, ["a/one"])
+	monitor._cycle(True)
+	assert calls == ["a/one", "a/two", "a/three", "a/one"]  # the named refresh did not change where the round resumes
+
+
+def test_noRequestIsSentAfterTheLastOneGitHubAllows():
+	clock = Clock(1000.0)
+	calls = []
+
+	def fetch(name, etag=None):
+		calls.append(name)
+		result = fetchOk(name)
+		if len(calls) == 2:
+			result.rateLimit, result.rateRemaining, result.rateReset = 60, 0, 5000
+		return result
+	store, monitor, done = makeMonitor(fetch, repos=("a/one", "a/two", "a/three"), clock=clock)
+	first = monitor._cycle(True)
+	assert calls == ["a/one", "a/two"] and first.rateLimitedUntil == 5000
+	assert (first.ok, first.failed) == (2, 0)
+	assert monitor._cycle(True).rateLimitedUntil == 5000 and len(calls) == 2  # still blocked: nothing is sent
+	clock.now = 5001
+	calls.clear()
+	monitor._cycle(True)
+	assert calls == ["a/three", "a/one", "a/two"]
+	# When that was the last repository nothing was left out, so nothing is reported, but the block holds.
+	calls2 = []
+
+	def fetchLast(name, etag=None):
+		calls2.append(name)
+		result = fetchOk(name)
+		if len(calls2) == 2:
+			result.rateLimit, result.rateRemaining, result.rateReset = 60, 0, 9000
+		return result
+	clock.now = 6000
+	store2, monitor2, done2 = makeMonitor(fetchLast, repos=("a/one", "a/two"), clock=clock)
+	result = monitor2._cycle(True)
+	assert result.rateLimitedUntil is None and monitor2._blockedUntil == 9000
+	assert monitor2._cycle(True).rateLimitedUntil == 9000 and len(calls2) == 2
+
+
+def test_aLimitSeenBeforeARestartStillBlocksTheChecks():
+	clock = Clock(1000.0)
+	calls = []
+
+	def make(rate):
+		store = Store(None)
+		store.setRepos(["a/one"])
+		store.setRate(*rate)
+		return Monitor(
+			store, lambda: 600, lambda result: None,
+			fetch=lambda name, etag=None: calls.append(name) or fetchOk(name), clock=clock, startupDelay=0,
+		)
+	monitor = make((60, 0, 5000, 900.0))
+	assert monitor._cycle(True).rateLimitedUntil == 5000 and calls == []
+	assert monitor._nextDue(600) == 5000
+	# A reset that is already past, or requests left, block nothing.
+	for rate in ((60, 0, 500, 900.0), (60, 5, 5000, 900.0)):
+		assert make(rate)._cycle(True).rateLimitedUntil is None
+	assert calls == ["a/one", "a/one"]
+
+
+def test_theOwnerIsToldAboutEveryAnswer():
+	seen = []
+	store = Store(None)
+	store.setRepos(["a/one", "a/two"])
+	monitor = Monitor(
+		store, lambda: 0, lambda result: None, fetch=fetchOk, startupDelay=0,
+		onFetched=lambda fetched, manual: seen.append((fetched.status, manual)),
+	)
+	monitor._cycle(True)
+	assert seen == [("ok", True), ("ok", True)]
+	# A callback that fails does not stop the check.
+	errors = []
+	broken = Monitor(
+		store, lambda: 0, lambda result: None, onError=errors.append, fetch=fetchOk, startupDelay=0,
+		onFetched=lambda fetched, manual: 1 / 0,
+	)
+	result = broken._cycle(False)
+	assert result.ok == 2 and len(errors) == 2
+
+
 def test_changesAreReportedOnlyForWhatIsFollowed():
 	counts = {"n": 5}
 
